@@ -113,6 +113,7 @@ contract CryptonftEncryptedListingNFT is ERC165, IERC721Metadata {
     error PRICE_CHANGED();
     error REENTRANCY();
     error SELLER_NOT_OWNER();
+    error STALE_DELIVERY();
     error TITLE_TOO_MANY_WORDS();
     error TOS_NOT_ACCEPTED();
     error UNSAFE_RECEIVER();
@@ -201,6 +202,10 @@ contract CryptonftEncryptedListingNFT is ERC165, IERC721Metadata {
     // tokenId => tos version that was required and accepted at mint time
     mapping(uint256 => uint32) public tosVersionOf;
 
+    // tokenId => sale nonce, incremented on every transfer. A delivery records the nonce it was
+    // made at and can only be finalized at that nonce, so it never survives a change of ownership.
+    mapping(uint256 => uint32) public saleNonce;
+
     // tokenId => public (non-encrypted) short title
     mapping(uint256 => string) private _titles;
 
@@ -263,6 +268,7 @@ contract CryptonftEncryptedListingNFT is ERC165, IERC721Metadata {
 struct Delivery {
     address seller;
     uint64  deliveredAt;   // unix time (0 = none)
+    uint32  nonce;         // saleNonce of the token when delivered
     bytes   ownerEncDEK;   // CLASSIC: 80 bytes; PQC: 1160 bytes (sealed DEK for buyer)
     bytes   viewWrap;      // 0 or 72 bytes
 }
@@ -641,9 +647,9 @@ event OfferFinalized(uint256 indexed tokenId, address indexed buyer, address ind
     }
 
 
-function getDelivery(uint256 tokenId, address buyer) external view returns (address seller, uint64 deliveredAt, bytes memory ownerEncDEK, bytes memory viewWrap) {
+function getDelivery(uint256 tokenId, address buyer) external view returns (address seller, uint64 deliveredAt, uint32 nonce, bytes memory ownerEncDEK, bytes memory viewWrap) {
     Delivery storage d = _deliveries[tokenId][buyer];
-    return (d.seller, d.deliveredAt, d.ownerEncDEK, d.viewWrap);
+    return (d.seller, d.deliveredAt, d.nonce, d.ownerEncDEK, d.viewWrap);
 }
 
 
@@ -870,6 +876,7 @@ function deliverOffer(
     Delivery storage d = _deliveries[tokenId][buyer];
     d.seller = msg.sender;
     d.deliveredAt = uint64(block.timestamp);
+    d.nonce = saleNonce[tokenId];
     d.ownerEncDEK = newOwnerEncDEK;
     d.viewWrap = newViewWrap;
 
@@ -908,8 +915,11 @@ function finalizeOffer(uint256 tokenId) external nonReentrant {
     address seller = d.seller;
     if (!(seller != address(0))) revert BAD_DELIVERY();
 
-    // seller must still own the token
+    // seller must still own the token, and the delivery must be from the current ownership
+    // period (a delivery made before the token changed hands is stale even if the same
+    // seller owns it again)
     if (!(ownerOf(tokenId) == seller)) revert SELLER_NOT_OWNER();
+    if (d.nonce != saleNonce[tokenId]) revert STALE_DELIVERY();
 
     bytes memory newOwnerEncDEK = d.ownerEncDEK;
     bytes memory newViewWrap = d.viewWrap;
@@ -1287,6 +1297,9 @@ function finalizeOffer(uint256 tokenId) external nonReentrant {
         _removeTokenFromOwnerEnumeration(from, tokenId);
         _addTokenToOwnerEnumeration(to, tokenId);
         _owners[tokenId] = to;
+
+        // invalidate every delivery made before this transfer
+        saleNonce[tokenId] += 1;
 
         emit Transfer(from, to, tokenId);
     }
