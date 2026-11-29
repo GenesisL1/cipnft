@@ -84,8 +84,10 @@ contract CryptonftEncryptedListingNFT is ERC165, IERC721Metadata {
     error BAD_VIEW_WRAP();
     error BUYER_KEY_CHANGED();
     error CIPHER_TOO_SMALL();
+    error DELIVERY_MISMATCH();
     error DISABLED_USE_ACCEPT_OFFER();
     error EMPTY_TOS();
+    error ERASE_IN_PROGRESS();
     error EXPIRED();
     error INSUFFICIENT_FEE();
     error META_TOO_LARGE();
@@ -202,9 +204,14 @@ contract CryptonftEncryptedListingNFT is ERC165, IERC721Metadata {
     // tokenId => tos version that was required and accepted at mint time
     mapping(uint256 => uint32) public tosVersionOf;
 
-    // tokenId => sale nonce, incremented on every transfer. A delivery records the nonce it was
-    // made at and can only be finalized at that nonce, so it never survives a change of ownership.
+    // tokenId => sale nonce, incremented on every transfer and on every change to the token's
+    // public or encrypted data (setTitle, the start of eraseTokenData). A delivery records the
+    // nonce it was made at and can only be finalized at that nonce, so it never survives a change
+    // of ownership or a change to the token the buyer verified.
     mapping(uint256 => uint32) public saleNonce;
+
+    // Domain tag of the delivery hash (see _deliveryHash).
+    bytes32 private constant DELIVERY_TAG = keccak256("CIPNFT.delivery.v1");
 
     // tokenId => public (non-encrypted) short title
     mapping(uint256 => string) private _titles;
@@ -269,6 +276,7 @@ struct Delivery {
     address seller;
     uint64  deliveredAt;   // unix time (0 = none)
     uint32  nonce;         // saleNonce of the token when delivered
+    bytes32 deliveryHash;  // _deliveryHash of this delivery; finalizeOffer must quote it
     bytes   ownerEncDEK;   // CLASSIC: 80 bytes; PQC: 1160 bytes (sealed DEK for buyer)
     bytes   viewWrap;      // 0 or 72 bytes
 }
@@ -308,9 +316,9 @@ mapping(uint256 => mapping(address => Delivery)) private _deliveries;
     event OfferCancelled(uint256 indexed tokenId, address indexed buyer);
     event OfferAccepted(uint256 indexed tokenId, address indexed buyer, uint256 amountWei);
 
-event OfferDelivered(uint256 indexed tokenId, address indexed buyer, address indexed seller, uint256 amountWei);
+event OfferDelivered(uint256 indexed tokenId, address indexed buyer, address indexed seller, uint256 amountWei, bytes32 deliveryHash);
 event OfferDeliveryRevoked(uint256 indexed tokenId, address indexed buyer, address indexed seller);
-event OfferFinalized(uint256 indexed tokenId, address indexed buyer, address indexed seller, uint256 amountWei);
+event OfferFinalized(uint256 indexed tokenId, address indexed buyer, address indexed seller, uint256 amountWei, bytes32 deliveryHash);
 
     event OwnerEnvelopeUpdated(uint256 indexed tokenId, address indexed owner);
     event ViewWrapUpdated(uint256 indexed tokenId, bool enabled);
@@ -632,6 +640,8 @@ event OfferFinalized(uint256 indexed tokenId, address indexed buyer, address ind
         if (!(ownerOf(tokenId) == msg.sender)) revert NOT_OWNER();
         _validateTitle(newTitle);
         _titles[tokenId] = newTitle;
+        // the public title is part of what a buyer verifies: outstanding deliveries go stale
+        saleNonce[tokenId] += 1;
         emit TitleUpdated(tokenId, newTitle);
     }
 
@@ -647,9 +657,9 @@ event OfferFinalized(uint256 indexed tokenId, address indexed buyer, address ind
     }
 
 
-function getDelivery(uint256 tokenId, address buyer) external view returns (address seller, uint64 deliveredAt, uint32 nonce, bytes memory ownerEncDEK, bytes memory viewWrap) {
+function getDelivery(uint256 tokenId, address buyer) external view returns (address seller, uint64 deliveredAt, uint32 nonce, bytes32 deliveryHash, bytes memory ownerEncDEK, bytes memory viewWrap) {
     Delivery storage d = _deliveries[tokenId][buyer];
-    return (d.seller, d.deliveredAt, d.nonce, d.ownerEncDEK, d.viewWrap);
+    return (d.seller, d.deliveredAt, d.nonce, d.deliveryHash, d.ownerEncDEK, d.viewWrap);
 }
 
 
@@ -834,6 +844,7 @@ function setViewWrap(uint256 tokenId, bytes calldata viewWrap) external {
  *
  * This does NOT transfer the NFT and does NOT release escrowed payment.
  * The buyer must verify decryption off-chain and call finalizeOffer() to complete sale.
+ * A new delivery to the same buyer replaces the previous one and gets a new deliveryHash.
  *
  * NOTE: This contract cannot verify correctness of re-encryption on-chain. Buyer verifies using dekHash.
  */
@@ -844,6 +855,7 @@ function deliverOffer(
     bytes calldata newViewWrap
 ) external nonReentrant {
     if (!(ownerOf(tokenId) == msg.sender)) revert NOT_OWNER();
+    if (_erase[tokenId].active) revert ERASE_IN_PROGRESS();
 
     Offer storage o = _offers[tokenId][buyer];
     uint256 amount = o.amountWei;
@@ -873,14 +885,37 @@ function deliverOffer(
         _closeListing(tokenId);
     }
 
+    uint32 nonce = saleNonce[tokenId];
+    bytes32 h = _deliveryHash(tokenId, buyer, msg.sender, nonce, keccak256(newOwnerEncDEK), keccak256(newViewWrap));
+
     Delivery storage d = _deliveries[tokenId][buyer];
     d.seller = msg.sender;
     d.deliveredAt = uint64(block.timestamp);
-    d.nonce = saleNonce[tokenId];
+    d.nonce = nonce;
+    d.deliveryHash = h;
     d.ownerEncDEK = newOwnerEncDEK;
     d.viewWrap = newViewWrap;
 
-    emit OfferDelivered(tokenId, buyer, msg.sender, amount);
+    emit OfferDelivered(tokenId, buyer, msg.sender, amount, h);
+}
+
+/**
+ * Commitment to one delivery: who delivered what to whom, for which token, at which sale nonce.
+ * Clients recompute it from the delivery bytes they verified:
+ *   keccak256(abi.encode(keccak256("CIPNFT.delivery.v1"), chainId, contract, tokenId, buyer,
+ *                        seller, nonce, keccak256(ownerEncDEK), keccak256(viewWrap)))
+ */
+function _deliveryHash(
+    uint256 tokenId,
+    address buyer,
+    address seller,
+    uint32 nonce,
+    bytes32 envelopeHash,
+    bytes32 viewWrapHash
+) private view returns (bytes32) {
+    return keccak256(abi.encode(
+        DELIVERY_TAG, block.chainid, address(this), tokenId, buyer, seller, nonce, envelopeHash, viewWrapHash
+    ));
 }
 
 function revokeDelivery(uint256 tokenId, address buyer) external nonReentrant {
@@ -897,12 +932,15 @@ function revokeDelivery(uint256 tokenId, address buyer) external nonReentrant {
  * Buyer finalizes a delivered offer:
  * - verifies offer is active (not expired)
  * - verifies a delivery exists and the seller is still the current owner
+ * - verifies the delivery is the one the buyer checked (expectedDeliveryHash) and that neither
+ *   the ownership nor the token data changed since it was made (saleNonce)
  * - transfers the NFT
  * - releases escrowed payment to the seller
  *
- * Buyer should verify off-chain that the delivered ownerEncDEK decrypts to the correct DEK (via dekHash).
+ * Buyer should verify off-chain that the delivered ownerEncDEK decrypts to the correct DEK (via dekHash),
+ * then pass the deliveryHash of exactly those bytes (see _deliveryHash).
  */
-function finalizeOffer(uint256 tokenId) external nonReentrant {
+function finalizeOffer(uint256 tokenId, bytes32 expectedDeliveryHash) external nonReentrant {
     address buyer = msg.sender;
 
     Offer storage o = _offers[tokenId][buyer];
@@ -920,6 +958,8 @@ function finalizeOffer(uint256 tokenId) external nonReentrant {
     // seller owns it again)
     if (!(ownerOf(tokenId) == seller)) revert SELLER_NOT_OWNER();
     if (d.nonce != saleNonce[tokenId]) revert STALE_DELIVERY();
+    // the stored delivery must be exactly the one the buyer verified
+    if (d.deliveryHash != expectedDeliveryHash) revert DELIVERY_MISMATCH();
 
     bytes memory newOwnerEncDEK = d.ownerEncDEK;
     bytes memory newViewWrap = d.viewWrap;
@@ -950,7 +990,7 @@ function finalizeOffer(uint256 tokenId) external nonReentrant {
     // Transfer
     _transfer(seller, buyer, tokenId);
 
-    emit OfferFinalized(tokenId, buyer, seller, amount);
+    emit OfferFinalized(tokenId, buyer, seller, amount, expectedDeliveryHash);
 
     // Pay seller from escrow (credited to pendingPayments if it cannot be sent)
     _pay(seller, amount);
@@ -1020,6 +1060,8 @@ function finalizeOffer(uint256 tokenId) external nonReentrant {
             e.active = true;
             e.field = 0;
             e.nextWord = 0;
+            // erasing changes what a buyer verified: outstanding deliveries go stale
+            saleNonce[tokenId] += 1;
             emit TokenDataEraseStarted(tokenId);
         }
 
