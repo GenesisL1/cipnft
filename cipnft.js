@@ -8,8 +8,10 @@
  *      (1) PQC: ML-KEM-768 (post-quantum) + XChaCha20-Poly1305 wrap
  * - Metadata encryption: XChaCha20-Poly1305 (client-side; ciphertext stored on-chain)
  * - Optional view key: plaintext key that can decrypt DEK via on-chain viewWrap
+ * - Works with the v1.1 contract (VERSION() == "1.1.0": finalize quotes the deliveryHash,
+ *   Terms required for offers and deliveries) and with the v1.0 deployment (no VERSION()).
  *
- * NOTE: This is a reference implementation. Do not consider it audited.
+ * NOTE: This is a reference implementation. Review it before relying on it.
  */
 
 (function () {
@@ -87,24 +89,60 @@
     "function listedCount() view returns (uint256)",
     "function listedTokenAt(uint256 index) view returns (uint256 tokenId)",
     
-    // Offers + delivery + finalize
+    // Offers + delivery + finalize (v1.1 shapes; v1.0 differences are in LEGACY_ABI_V10)
     "function createOffer(uint256 tokenId, uint64 expiry) payable",
     "function cancelOffer(uint256 tokenId)",
     "function refundExpiredOffer(uint256 tokenId, address buyer)",
     "function getOffer(uint256 tokenId, address buyer) view returns (uint256 amountWei, uint64 expiry, bytes32 buyerKeyRef)",
     "function offerCount(uint256 tokenId) view returns (uint256)",
     "function offerBuyerAt(uint256 tokenId, uint256 index) view returns (address buyer)",
-        "function buyerOfferCount(address buyer) view returns (uint256)",
+    "function buyerOfferCount(address buyer) view returns (uint256)",
     "function buyerOfferTokenAt(address buyer, uint256 index) view returns (uint256 tokenId)",
-                "function getDelivery(uint256 tokenId, address buyer) view returns (address seller, uint64 deliveredAt, bytes ownerEncDEK, bytes viewWrap)",
+    "function getDelivery(uint256 tokenId, address buyer) view returns (address seller, uint64 deliveredAt, uint32 nonce, bytes32 deliveryHash, bytes ownerEncDEK, bytes viewWrap)",
     "function deliverOffer(uint256 tokenId, address buyer, bytes newOwnerEncDEK, bytes newViewWrap)",
     "function revokeDelivery(uint256 tokenId, address buyer)",
-    "function finalizeOffer(uint256 tokenId)",
+    "function finalizeOffer(uint256 tokenId, bytes32 expectedDeliveryHash)",
+    "function saleNonce(uint256 tokenId) view returns (uint32)",
+
+    // Payouts that could not be sent (v1.1)
+    "function pendingPayments(address) view returns (uint256)",
+    "function withdrawPayments(address to)",
+
+    // Version (v1.1; the v1.0 deployment has no VERSION)
+    "function VERSION() view returns (string)",
 
     // Events (for discovery / scanning)
-    "event OfferCreated(uint256 indexed tokenId, address indexed buyer, uint256 amountWei, uint64 expiry, bytes32 buyerKeyRef)",
-    "event Minted(uint256 indexed tokenId, address indexed owner, bytes32 dekHash, uint256 cipherSize, uint32 tosVersion, uint256 feePaid)"
+    "event OfferCreated(uint256 indexed tokenId, address indexed buyer, uint256 amountWei, uint64 expiry, bytes32 buyerKeyRef, uint32 tosVersion)",
+    "event OfferDelivered(uint256 indexed tokenId, address indexed buyer, address indexed seller, uint256 amountWei, bytes32 deliveryHash, uint32 tosVersion)",
+    "event OfferWithdrawnAfterDelivery(uint256 indexed tokenId, address indexed buyer, address indexed seller, uint256 amountWei, bytes32 deliveryHash)",
+    "event OfferFinalized(uint256 indexed tokenId, address indexed buyer, address indexed seller, uint256 amountWei, bytes32 deliveryHash)",
+    "event PaymentDeferred(address indexed to, uint256 amountWei)",
+    "event Minted(uint256 indexed tokenId, address indexed owner, bytes32 dekHash, uint256 cipherSize, uint32 tosVersion, uint256 feePaid)",
+
+    // Custom errors (v1.1), so reverts decode to readable names
+    "error AMOUNT_EXCEEDS_FEES()", "error ALREADY_MINTED()", "error BAD_DELIVERY()", "error BAD_ENC_MODE()",
+    "error BAD_EXPIRY()", "error BAD_FIELD()", "error BAD_MAXWORDS()", "error BAD_OWNER_ENVELOPE()",
+    "error BAD_PQC_PUBKEY()", "error BAD_PUBKEY()", "error BAD_TITLE()", "error BAD_TITLE_LEN()", "error BAD_VALUE()",
+    "error BAD_VIEW_WRAP()", "error BUYER_KEY_CHANGED()", "error CIPHER_TOO_SMALL()", "error DELIVERY_MISMATCH()",
+    "error EMPTY_TOS()", "error ERASE_IN_PROGRESS()", "error EXPIRED()", "error INSUFFICIENT_FEE()",
+    "error META_TOO_LARGE()", "error NOTHING_TO_WITHDRAW()", "error NOT_ADMIN()", "error NOT_CURRENT_TOS()",
+    "error NOT_DELIVERED()", "error NOT_EXPIRED()", "error NOT_LISTED()", "error NOT_MINTED()", "error NOT_OWNER()",
+    "error NOT_SELLER()", "error NO_BUYER_KEYREF()", "error NO_BUYER_PQC_PUBKEY()", "error NO_BUYER_PUBKEY()",
+    "error NO_DELIVERY()", "error NO_OFFER()", "error NO_PQC_PUBKEY()", "error NO_PUBKEY_SET()", "error NO_TOS()",
+    "error OFFER_EXISTS()", "error OWNER_CANNOT_OFFER()", "error PLAINTEXT_TOO_LARGE()", "error PRICE_CHANGED()",
+    "error REENTRANCY()", "error SELLER_NOT_OWNER()", "error STALE_DELIVERY()", "error TITLE_TOO_MANY_WORDS()",
+    "error TOS_NOT_ACCEPTED()", "error TRANSFERS_DISABLED()", "error WITHDRAW_FAILED()", "error ZERO_ADDR()"
   ];
+
+  // Functions whose shape differs on the v1.0 deployment (no VERSION()).
+  const LEGACY_ABI_V10 = [
+    "function getDelivery(uint256 tokenId, address buyer) view returns (address seller, uint64 deliveredAt, bytes ownerEncDEK, bytes viewWrap)",
+    "function finalizeOffer(uint256 tokenId)",
+    "error DISABLED_USE_ACCEPT_OFFER()", "error PAY_FAILED()", "error REFUND_FAILED()"
+  ];
+
+  // Domain tag of the v1.1 delivery hash (must match DELIVERY_TAG in cipnft.sol).
+  const DELIVERY_TAG = "CIPNFT.delivery.v1";
 
   // ---- Crypto constants (must match contract) ----
   const MAX_PLAINTEXT = 64 * 1024;
@@ -138,6 +176,7 @@
     contract: null,
     contractAddress: null,
     contractOk: null,
+    contractVersion: null,       // "1.1.0" etc., or "1.0" for the first deployment (no VERSION())
 
     // selected EIP-1193 provider (injected wallet)
     eip1193: null,
@@ -198,6 +237,19 @@ const CUSTOM_ERROR_SELECTORS = {
   "0x63a78418": "BAD_VALUE()",
 };
 
+// Readable explanations for the errors users are most likely to meet.
+const ERROR_HINTS = {
+  "TOS_NOT_ACCEPTED()": "You must accept the current CIPNFT Terms first (Terms page). Since v1.1 they bind both buyer and seller in every sale.",
+  "STALE_DELIVERY()": "This delivery is stale: the token changed owner, or its title or data changed after the delivery. The seller must deliver again.",
+  "DELIVERY_MISMATCH()": "The delivery changed after you verified it. Verify the current delivery again before finalizing.",
+  "ERASE_IN_PROGRESS()": "This token's data is being erased, so it cannot be delivered.",
+  "SELLER_NOT_OWNER()": "The seller no longer owns this token.",
+  "NOT_DELIVERED()": "Nothing has been delivered for this offer yet.",
+  "EXPIRED()": "This offer has expired. Refund it to get the escrow back.",
+  "NOTHING_TO_WITHDRAW()": "There are no credited payouts to withdraw.",
+  "TRANSFERS_DISABLED()": "Direct token transfers are disabled. Tokens change owner only through the offer flow."
+};
+
 function _extractRevertData(e) {
   // Try common shapes: ethers v6, MetaMask, RPC errors.
   return (
@@ -209,12 +261,22 @@ function _extractRevertData(e) {
   );
 }
 
+let _errorIface = null;
 function _decodeCustomErrorName(e) {
+  // ethers v6 decodes errors present in the ABI into e.revert
+  if (e && e.revert && e.revert.signature) return String(e.revert.signature);
   const data = _extractRevertData(e);
   if (!data || typeof data !== "string") return null;
   if (!data.startsWith("0x") || data.length < 10) return null;
   const sig = data.slice(0, 10).toLowerCase();
-  return CUSTOM_ERROR_SELECTORS[sig] || null;
+  if (CUSTOM_ERROR_SELECTORS[sig]) return CUSTOM_ERROR_SELECTORS[sig];
+  try {
+    if (!_errorIface) _errorIface = new ethers.Interface(ABI.concat(LEGACY_ABI_V10.filter(f => f.startsWith("error "))));
+    const parsed = _errorIface.parseError(data);
+    return parsed ? parsed.signature : null;
+  } catch (_) {
+    return null;
+  }
 }
 
 function fmtErr(e) {
@@ -229,6 +291,11 @@ function fmtErr(e) {
   if (decoded === "BAD_VALUE()") {
     const min = (state && state.minOfferPriceWei != null) ? ` Min listing price: ${toEtherString(state.minOfferPriceWei)} ${nativeSymbol()}.` : "";
     return `Value/price rejected on-chain: BAD_VALUE.${min}`;
+  }
+  if (ERROR_HINTS[decoded]) {
+    return `${ERROR_HINTS[decoded]}
+
+Revert: ${decoded}`;
   }
   return `${base}
 
@@ -647,6 +714,60 @@ async function chainNowSec() {
     return state.readContract;
   }
 
+  // -------- Contract version (v1.1 vs the v1.0 deployment) --------
+  async function getContractVersion() {
+    if (state.contractVersion) return state.contractVersion;
+    const c = await getReadContract();
+    try {
+      state.contractVersion = String(await c.VERSION());
+    } catch (e) {
+      // v1.0 has no VERSION(): the call reverts (CALL_EXCEPTION) or returns no data (BAD_DATA).
+      // Anything else (network trouble) is not cached, so the next call retries.
+      const code = e && e.code;
+      if (code === "CALL_EXCEPTION" || code === "BAD_DATA") {
+        state.contractVersion = "1.0";
+      } else {
+        throw e;
+      }
+    }
+    return state.contractVersion;
+  }
+
+  async function isV11() {
+    return (await getContractVersion()) !== "1.0";
+  }
+
+  function _legacyContract(runner) {
+    return new ethers.Contract(state.contractAddress, LEGACY_ABI_V10, runner);
+  }
+
+  function _ov(blockTag) {
+    return (blockTag != null) ? { blockTag } : {};
+  }
+
+  /**
+   * v1.1 delivery hash, computed from the delivery bytes the buyer verified:
+   * keccak256(abi.encode(keccak256("CIPNFT.delivery.v1"), chainId, contract, tokenId, buyer, seller,
+   *                      nonce, keccak256(ownerEncDEK), keccak256(viewWrap)))
+   */
+  function computeDeliveryHash({ chainId, contractAddress, tokenId, buyer, seller, nonce, ownerEncDEKBytes, viewWrapBytes }) {
+    const enc = ethers.AbiCoder.defaultAbiCoder().encode(
+      ["bytes32", "uint256", "address", "uint256", "address", "address", "uint32", "bytes32", "bytes32"],
+      [
+        ethers.id(DELIVERY_TAG),
+        BigInt(chainId),
+        contractAddress,
+        BigInt(tokenId),
+        buyer,
+        seller,
+        Number(nonce),
+        ethers.keccak256(ownerEncDEKBytes),
+        ethers.keccak256(viewWrapBytes)
+      ]
+    );
+    return ethers.keccak256(enc);
+  }
+
   async function ensureProvider() {
     let injected = resolveInjectedProvider();
     // If a wallet uses EIP-6963 without window.ethereum, it may announce asynchronously.
@@ -909,6 +1030,28 @@ async function chainNowSec() {
     await tx.wait();
     await refreshOnchain();
     return tx.hash;
+  }
+
+  /**
+   * v1.1 requires the current Terms from buyers (createOffer) and sellers (deliverOffer).
+   * If not yet accepted, ask the user and send acceptTos; throws if the user declines.
+   */
+  async function ensureTosAccepted(actionLabel) {
+    if (!(await isV11())) return;
+    await refreshOnchain();
+    if (state.tosAcceptedCurrent) return;
+    const v = state.tosVersionCurrent;
+    const ok = await confirmModal({
+      title: `ACCEPT TERMS v${v}`,
+      messageHtml:
+        `${actionLabel} requires accepting the current CIPNFT Terms (v${v}) on-chain. ` +
+        `They bind both the buyer and the seller in every sale, including a buyer who withdraws after a delivery. ` +
+        `<a href="./terms.html" target="_blank" rel="noopener">Read the Terms</a> before accepting.`,
+      okText: `ACCEPT TERMS v${v}`,
+      cancelText: "CANCEL"
+    });
+    if (!ok) throw new Error(`Terms v${v} not accepted.`);
+    await acceptCurrentTos();
   }
 
   // -------- Local storage keys --------
@@ -1421,16 +1564,18 @@ Security notes:
     return { tokenId, txHash: tx.hash, receipt: rcpt, plaintextBytes: enc.plaintextBytes, feeWei: req };
   }
 
-    async function getTokenBundle(tokenId) {
+  // blockTag (optional) pins every read to one block, so the bundle is a consistent snapshot.
+  async function getTokenBundle(tokenId, blockTag) {
     const c = await getReadContract();
+    const ov = _ov(blockTag);
 
-    const [metaCipher, ownerEncDEK, viewWrap, dekHash] = await c.getTokenData(tokenId);
-    const encMode = Number(await c.encryptionMode(tokenId));
-    const owner = await c.ownerOf(tokenId);
-    const title = await c.titleOf(tokenId);
-    const listing = await c.listings(tokenId);
-    const tosVersion = Number(await c.tosVersionOf(tokenId));
-    const erase = await c.getEraseState(tokenId);
+    const [metaCipher, ownerEncDEK, viewWrap, dekHash] = await c.getTokenData(tokenId, ov);
+    const encMode = Number(await c.encryptionMode(tokenId, ov));
+    const owner = await c.ownerOf(tokenId, ov);
+    const title = await c.titleOf(tokenId, ov);
+    const listing = await c.listings(tokenId, ov);
+    const tosVersion = Number(await c.tosVersionOf(tokenId, ov));
+    const erase = await c.getEraseState(tokenId, ov);
 
     const open = !!listing[0];
     const priceWei = BigInt(listing[1].toString());
@@ -1465,8 +1610,10 @@ Security notes:
 
   async function deliverOffer({ tokenId, buyerAddr, keepViewWrap, newViewKeyText }) {
     if (!state.contract || !state.signer) throw new Error("Connect wallet first.");
+    await ensureTosAccepted("Delivering to a buyer");
 
     const bundle = await getTokenBundle(tokenId);
+    if (bundle.eraseActive) throw new Error("This token's data is being erased; it cannot be delivered.");
     const dek = await decryptDEKAsOwner(bundle.ownerEncDEKBytes, bundle.encMode);
     verifyDekHash(dek, bundle.dekHash);
 
@@ -1505,10 +1652,25 @@ Security notes:
     return tx.hash;
   }
 
-  async function verifyDeliveryForBuyer(tokenId, buyerAddr) {
-    const bundle = await getTokenBundle(tokenId);
-    const del = await getDelivery(tokenId, buyerAddr);
+  /**
+   * Check a delivery before finalizing. All reads are pinned to one block (blockTag, default: the
+   * latest block), so the bytes checked here are exactly the bytes the returned deliveryHash
+   * commits to. On v1.1 the result carries the deliveryHash that finalizeOffer must quote.
+   */
+  async function verifyDeliveryForBuyer(tokenId, buyerAddr, blockTag) {
+    const v11 = await isV11();
+    const tag = (blockTag != null) ? blockTag : await (await ensureReadProvider()).getBlockNumber();
+    const bundle = await getTokenBundle(tokenId, tag);
+    const del = await getDelivery(tokenId, buyerAddr, tag);
     if (!del.deliveredAt) return { ok: false, reason: "NOT_DELIVERED" };
+    if (String(bundle.owner).toLowerCase() !== String(del.seller).toLowerCase()) {
+      return { ok: false, reason: "SELLER_NOT_OWNER" };
+    }
+    if (v11) {
+      if (bundle.eraseActive) return { ok: false, reason: "ERASE_IN_PROGRESS" };
+      const nonce = await getSaleNonce(tokenId, tag);
+      if (del.nonce !== nonce) return { ok: false, reason: "STALE_DELIVERY" };
+    }
 
     let dek;
     try {
@@ -1531,14 +1693,55 @@ Security notes:
       return { ok: false, reason: "META_DECRYPT_FAILED" };
     }
 
-    return { ok: true };
+    // v1.1: commit to exactly the bytes verified above, and cross-check with the stored hash.
+    let deliveryHash = null;
+    if (v11) {
+      deliveryHash = computeDeliveryHash({
+        chainId: state.readChainId || state.chainId,
+        contractAddress: state.contractAddress,
+        tokenId,
+        buyer: buyerAddr,
+        seller: del.seller,
+        nonce: del.nonce,
+        ownerEncDEKBytes: del.ownerEncDEKBytes,
+        viewWrapBytes: del.viewWrapBytes
+      });
+      if (!del.deliveryHash || deliveryHash.toLowerCase() !== String(del.deliveryHash).toLowerCase()) {
+        return { ok: false, reason: "DELIVERY_HASH_MISMATCH" };
+      }
+    }
+
+    return {
+      ok: true,
+      deliveryHash,
+      blockTag: tag,
+      viewWrapSet: del.viewWrapBytes.length > 0
+    };
   }
 
   async function finalizeOffer(tokenId) {
     if (!state.contract || !state.signer) throw new Error("Connect wallet first.");
     const chk = await verifyDeliveryForBuyer(tokenId, state.address);
     if (!chk.ok) throw new Error(`Delivery verification failed: ${chk.reason}`);
-    const tx = await state.contract.finalizeOffer(tokenId);
+
+    if (chk.viewWrapSet) {
+      const go = await confirmModal({
+        title: "VIEW KEY SET BY THE SELLER",
+        messageHtml:
+          "This delivery puts a view key on the token. Whoever holds that view key (the seller, and anyone " +
+          "the seller gives it to) can decrypt the token after you buy it. Finalize only if you agreed to this.",
+        okText: "FINALIZE ANYWAY",
+        cancelText: "CANCEL"
+      });
+      if (!go) throw new Error("Finalize cancelled.");
+    }
+
+    let tx;
+    if (await isV11()) {
+      tx = await state.contract.finalizeOffer(tokenId, chk.deliveryHash);
+    } else {
+      tx = await _legacyContract(state.signer).finalizeOffer(tokenId);
+    }
     await tx.wait();
     return tx.hash;
   }
@@ -1665,6 +1868,7 @@ Security notes:
   }
   async function createOffer(tokenId, expiry, valueWei) {
     if (!state.contract || !state.signer) throw new Error("Connect wallet first.");
+    await ensureTosAccepted("Making an offer");
     const tx = await state.contract.createOffer(tokenId, expiry, { value: valueWei });
     await tx.wait();
     return tx.hash;
@@ -1679,9 +1883,33 @@ Security notes:
 
   async function refundExpiredOffer(tokenId, buyerAddr) {
     if (!state.contract || !state.signer) throw new Error("Connect wallet first.");
-    const tx = await state.contract.refundExpiredOffer(tokenId, buyerAddr);
+    // The console calls this with the token id only: default to the connected buyer.
+    const buyer = buyerAddr || state.address;
+    const tx = await state.contract.refundExpiredOffer(tokenId, buyer);
     await tx.wait();
     return tx.hash;
+  }
+
+  // -------- Credited payouts (v1.1) --------
+  async function getPendingPayments(addr) {
+    if (!(await isV11())) return 0n;
+    const c = await getReadContract();
+    return BigInt((await c.pendingPayments(addr || state.address)).toString());
+  }
+
+  async function withdrawPayments(to) {
+    if (!state.contract || !state.signer) throw new Error("Connect wallet first.");
+    if (!(await isV11())) throw new Error("This contract version has no credited payouts.");
+    const dest = ethers.getAddress(String(to || state.address).trim());
+    const tx = await state.contract.withdrawPayments(dest);
+    await tx.wait();
+    return tx.hash;
+  }
+
+  async function getSaleNonce(tokenId, blockTag) {
+    if (!(await isV11())) return 0;
+    const c = await getReadContract();
+    return Number(await c.saleNonce(tokenId, _ov(blockTag)));
   }
 
   async function getOffer(tokenId, buyerAddr) {
@@ -1710,7 +1938,8 @@ Security notes:
     const buyers = await Promise.all(idxs.map((ix) => c.offerBuyerAt(tokenId, ix)));
 
     const offers = await Promise.all(buyers.map((b) => c.getOffer(tokenId, b)));
-    const dels = await Promise.all(buyers.map((b) => c.getDelivery(tokenId, b)));
+    const dels = await Promise.all(buyers.map((b) => getDelivery(tokenId, b)));
+    const nonce = await getSaleNonce(tokenId);
 
     const rows = buyers.map((b, i) => {
       const o = offers[i];
@@ -1718,19 +1947,25 @@ Security notes:
       const amountWei = o.amountWei !== undefined ? o.amountWei : o[0];
       const expiry = o.expiry !== undefined ? o.expiry : o[1];
       const buyerKeyRef = o.buyerKeyRef !== undefined ? o.buyerKeyRef : o[2];
-      const seller = d.seller !== undefined ? d.seller : d[0];
-      const deliveredAt = d.deliveredAt !== undefined ? d.deliveredAt : d[1];
+      // A stale delivery (made before a transfer or a change to the token) cannot be finalized:
+      // report it as not delivered, so the seller is offered DELIVER again.
+      const stale = _isStale(d, nonce);
       return {
         buyer: String(b),
         amountWei: BigInt(amountWei.toString()),
         expiry: Number(expiry),
         buyerKeyRef,
-        deliverySeller: String(seller),
-        deliveredAt: Number(deliveredAt),
+        deliverySeller: String(d.seller),
+        deliveredAt: stale ? 0 : d.deliveredAt,
+        deliveryStale: stale,
       };
     });
 
     return { rows, newCursor: Number(end) };
+  }
+
+  function _isStale(delivery, currentNonce) {
+    return !!(delivery && delivery.deliveredAt && delivery.deliveryHash && delivery.nonce !== currentNonce);
   }
 
   async function getOffersForBuyer(buyerAddr, cursor = 0, size = 50) {
@@ -1748,33 +1983,45 @@ Security notes:
     const tids = await Promise.all(idxs.map((ix) => c.buyerOfferTokenAt(buyerAddr, ix)));
 
     const offers = await Promise.all(tids.map((tid) => c.getOffer(tid, buyerAddr)));
-    const dels = await Promise.all(tids.map((tid) => c.getDelivery(tid, buyerAddr)));
+    const dels = await Promise.all(tids.map((tid) => getDelivery(tid, buyerAddr)));
+    const nonces = await Promise.all(tids.map((tid) => getSaleNonce(tid)));
 
     const rows = tids.map((tid, i) => {
       const o = offers[i];
       const d = dels[i];
       const amountWei = o.amountWei !== undefined ? o.amountWei : o[0];
       const expiry = o.expiry !== undefined ? o.expiry : o[1];
-      const seller = d.seller !== undefined ? d.seller : d[0];
-      const deliveredAt = d.deliveredAt !== undefined ? d.deliveredAt : d[1];
+      const stale = _isStale(d, nonces[i]);
       return {
         tokenId: tid.toString(),
         amountWei: BigInt(amountWei.toString()),
         expiry: Number(expiry),
-        deliverySeller: String(seller),
-        deliveredAt: Number(deliveredAt),
+        deliverySeller: String(d.seller),
+        deliveredAt: stale ? 0 : d.deliveredAt,
+        deliveryStale: stale,
       };
     });
 
     return { rows, newCursor: Number(end) };
   }
 
-  async function getDelivery(tokenId, buyerAddr) {
-    const c = await getReadContract();
-    const [seller, deliveredAt, ownerEncDEK, viewWrap] = await c.getDelivery(tokenId, buyerAddr);
+  // v1.1 returns (seller, deliveredAt, nonce, deliveryHash, ownerEncDEK, viewWrap);
+  // v1.0 returns (seller, deliveredAt, ownerEncDEK, viewWrap) and has no nonce or hash.
+  async function getDelivery(tokenId, buyerAddr, blockTag) {
+    const ov = _ov(blockTag);
+    let seller, deliveredAt, nonce = 0, deliveryHash = null, ownerEncDEK, viewWrap;
+    if (await isV11()) {
+      const c = await getReadContract();
+      [seller, deliveredAt, nonce, deliveryHash, ownerEncDEK, viewWrap] = await c.getDelivery(tokenId, buyerAddr, ov);
+    } else {
+      const lc = _legacyContract(await ensureReadProvider());
+      [seller, deliveredAt, ownerEncDEK, viewWrap] = await lc.getDelivery(tokenId, buyerAddr, ov);
+    }
     return {
       seller,
       deliveredAt: Number(deliveredAt),
+      nonce: Number(nonce),
+      deliveryHash,
       ownerEncDEKHex: ownerEncDEK,
       viewWrapHex: viewWrap,
       ownerEncDEKBytes: ethers.getBytes(ownerEncDEK),
@@ -1859,6 +2106,9 @@ window.CIPNFT = {
     bootstrap,
     refreshOnchain,
     acceptCurrentTos,
+    ensureTosAccepted,
+    getContractVersion,
+    isV11,
 
     // classic key
     deriveKeyFromSignature,
@@ -1911,6 +2161,12 @@ window.CIPNFT = {
     getEraseState,
     eraseTokenData,
     burn,
+
+    // v1.1: delivery binding and credited payouts
+    computeDeliveryHash,
+    getSaleNonce,
+    getPendingPayments,
+    withdrawPayments,
 
     // legacy
     guessScanWindow

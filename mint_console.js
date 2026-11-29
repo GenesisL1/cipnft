@@ -1441,9 +1441,43 @@
     rows.sort((a,b) => b.expiry - a.expiry);
     renderMyOffers(rows);
 
+    // v1.1: payouts credited because a direct transfer to this address failed (e.g. a contract wallet)
+    try {
+      const pending = await CIPNFT.getPendingPayments(CIPNFT.state.address);
+      if (pending > 0n) renderPendingPayments(pending);
+    } catch (_) {}
+
     const activeN = rows.filter(r => r.status.startsWith('ACTIVE')).length;
     const deliveredN = rows.filter(r => r.status.startsWith('DELIVERED')).length;
     setText('myOffersStatus', `Offers loaded from state. Active: ${activeN}. Delivered: ${deliveredN}.`);
+  }
+
+  function renderPendingPayments(pendingWei) {
+    const out = $("myOffersTable");
+    if (!out) return;
+    const row = document.createElement('div');
+    row.className = 'table-row compact';
+    row.innerHTML = `
+      <div class="mono">CREDITED</div>
+      <div class="mono">${esc(CIPNFT.toEtherString(pendingWei))} ${esc(CIPNFT.nativeSymbol())}</div>
+      <div class="mono" style="color: var(--text-muted);">Refunds or proceeds that could not be sent to this address</div>
+      <div class="actions-inline"><button class="btn small" data-withdraw-payments="1">WITHDRAW</button></div>`;
+    out.prepend(row);
+    row.querySelector('button[data-withdraw-payments]').addEventListener('click', async () => {
+      try {
+        await connectWallet();
+        const to = window.prompt('Send the credited amount to which address?', CIPNFT.state.address || '');
+        if (!to) return;
+        setText('myOffersStatus', 'Withdrawing credited payouts…');
+        const txHash = await CIPNFT.withdrawPayments(to);
+        toast('Credited payouts withdrawn.');
+        await loadMyOffers();
+        setText('myOffersStatus', `Withdrawn: ${txHash}`);
+      } catch (e) {
+        setText('myOffersStatus', '—');
+        alert(CIPNFT.fmtErr(e));
+      }
+    });
   }
 
   // ---------------- Query param (open token directly) ----------------
