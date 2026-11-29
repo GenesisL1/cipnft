@@ -322,7 +322,9 @@ mapping(uint256 => mapping(address => Delivery)) private _deliveries;
 
     event OfferCreated(uint256 indexed tokenId, address indexed buyer, uint256 amountWei, uint64 expiry, bytes32 buyerKeyRef, uint32 tosVersion);
     event OfferCancelled(uint256 indexed tokenId, address indexed buyer);
-    // The buyer took back its escrow after a delivery it could decrypt had been posted to it.
+    // The buyer took back its escrow (cancelOffer, or refundExpiredOffer after expiry) while a delivery
+    // it could have finalized was posted to it: the seller still owned the token and nothing had changed
+    // since the delivery.
     event OfferWithdrawnAfterDelivery(uint256 indexed tokenId, address indexed buyer, address indexed seller, uint256 amountWei, bytes32 deliveryHash);
 
 event OfferDelivered(uint256 indexed tokenId, address indexed buyer, address indexed seller, uint256 amountWei, bytes32 deliveryHash, uint32 tosVersion);
@@ -809,8 +811,9 @@ function setViewWrap(uint256 tokenId, bytes calldata viewWrap) external {
      * By design this is possible until finalizeOffer, including after a delivery: the contract cannot
      * tell a faulty delivery from a correct one, so the buyer keeps the right to reject it. A buyer who
      * withdraws after a correct delivery has the decryption key without having paid; that is a matter
-     * for the Terms both parties accepted, not something the contract can enforce. The withdrawal is
-     * recorded with OfferWithdrawnAfterDelivery (seller, amount, deliveryHash) as evidence.
+     * for the Terms both parties accepted, not something the contract can enforce. If the delivery could
+     * still have been finalized, the withdrawal is recorded with OfferWithdrawnAfterDelivery (seller,
+     * amount, deliveryHash) as evidence.
      */
     function cancelOffer(uint256 tokenId) external nonReentrant {
         _withdrawOffer(tokenId, msg.sender);
@@ -833,11 +836,15 @@ function setViewWrap(uint256 tokenId, bytes calldata viewWrap) external {
 
         delete _offers[tokenId][buyer];
 
-        // A delivery made to this offer is cleared; if one existed, record that the buyer withdrew
-        // after receiving it.
+        // A delivery made to this offer is cleared. If the buyer could still have finalized it (the
+        // seller still owns the token and nothing has changed since the delivery), record that the
+        // buyer withdrew after receiving it. A delivery made stale by a transfer, a title change, an
+        // erase or a burn is not recorded against the buyer.
         Delivery storage d = _deliveries[tokenId][buyer];
         if (d.deliveredAt != 0) {
-            emit OfferWithdrawnAfterDelivery(tokenId, buyer, d.seller, amount, d.deliveryHash);
+            if (_owners[tokenId] == d.seller && d.nonce == saleNonce[tokenId]) {
+                emit OfferWithdrawnAfterDelivery(tokenId, buyer, d.seller, amount, d.deliveryHash);
+            }
             delete _deliveries[tokenId][buyer];
         }
 
@@ -852,7 +859,7 @@ function setViewWrap(uint256 tokenId, bytes calldata viewWrap) external {
  *
  * This does NOT transfer the NFT and does NOT release escrowed payment.
  * The buyer must verify decryption off-chain and call finalizeOffer() to complete sale.
- * A new delivery to the same buyer replaces the previous one and gets a new deliveryHash.
+ * A new delivery to the same buyer replaces the previous one; its deliveryHash commits to the new bytes.
  *
  * NOTE: This contract cannot verify correctness of re-encryption on-chain. Buyer verifies using dekHash.
  */

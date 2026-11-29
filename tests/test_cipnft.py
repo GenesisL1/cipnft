@@ -422,6 +422,39 @@ class TestIssue11DesignAndEvidence(CipnftTestCase):
         rc = self.c.send(self.cip.functions.cancelOffer(self.tid), self.c.buyer)
         self.assertEqual(len(self.cip.events.OfferWithdrawnAfterDelivery().process_receipt(rc, errors=DISCARD)), 0)
 
+    def _withdrawal_records(self, rc):
+        return self.cip.events.OfferWithdrawnAfterDelivery().process_receipt(rc, errors=DISCARD)
+
+    def test_withdrawal_after_the_seller_made_the_delivery_stale_is_not_recorded(self):
+        self.mint_and_list()
+        self.make_offer()
+        self.deliver()
+        self.c.send(self.cip.functions.setTitle(self.tid, "Different capsule"), self.c.seller)
+        rc = self.c.send(self.cip.functions.cancelOffer(self.tid), self.c.buyer)
+        self.assertEqual(len(self._withdrawal_records(rc)), 0)
+        self.assertEqual(len(self.cip.events.OfferCancelled().process_receipt(rc, errors=DISCARD)), 1)
+        self.assertEqual(self.stored_delivery()["deliveredAt"], 0)
+
+    def test_withdrawal_after_the_token_was_sold_to_someone_else_is_not_recorded(self):
+        c = self.c
+        self.mint_and_list()
+        self.make_offer()
+        self.deliver()                        # delivery to the first buyer closes the listing
+        c.send(self.cip.functions.setListing(self.tid, True, self.PRICE), c.seller)
+        self.make_offer(buyer=c.buyer2, key_byte=0x33)
+        self.deliver(envelope=b"\xc2" * 80, buyer=c.buyer2)
+        c.send(self.cip.functions.finalizeOffer(self.tid, self.verified_hash(c.buyer2)), c.buyer2)
+        rc = c.send(self.cip.functions.cancelOffer(self.tid), c.buyer)
+        self.assertEqual(len(self._withdrawal_records(rc)), 0)
+
+    def test_withdrawal_after_burn_is_not_recorded(self):
+        self.mint_and_list()
+        self.make_offer()
+        self.deliver()
+        self.c.send(self.cip.functions.burn(self.tid), self.c.seller)
+        rc = self.c.send(self.cip.functions.cancelOffer(self.tid), self.c.buyer)
+        self.assertEqual(len(self._withdrawal_records(rc)), 0)
+
 
 class TestIssue25InterfacesAndTransfers(CipnftTestCase):
     """#25 and plain transfers."""
