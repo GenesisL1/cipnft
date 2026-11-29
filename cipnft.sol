@@ -129,6 +129,9 @@ contract CryptonftEncryptedListingNFT is ERC165, IERC721Metadata {
 
 
     // ---------- Constants ----------
+    // Contract interface version. v1.0 (the first deployment) has no VERSION getter.
+    string public constant VERSION = "1.1.0";
+
     uint256 public constant MAX_PLAINTEXT_BYTES = 64 * 1024; // 64 KiB
     uint256 public constant NONCE_BYTES = 24;               // XChaCha20-Poly1305 nonce
     uint256 public constant AEAD_TAG_BYTES = 16;            // Poly1305 tag
