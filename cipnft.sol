@@ -89,6 +89,7 @@ contract CryptonftEncryptedListingNFT is ERC165, IERC721Metadata {
     error EXPIRED();
     error INSUFFICIENT_FEE();
     error META_TOO_LARGE();
+    error NOTHING_TO_WITHDRAW();
     error NOT_ADMIN();
     error NOT_AUTH();
     error NOT_CURRENT_TOS();
@@ -108,11 +109,9 @@ contract CryptonftEncryptedListingNFT is ERC165, IERC721Metadata {
     error NO_TOS();
     error OFFER_EXISTS();
     error OWNER_CANNOT_OFFER();
-    error PAY_FAILED();
     error PLAINTEXT_TOO_LARGE();
     error PRICE_CHANGED();
     error REENTRANCY();
-    error REFUND_FAILED();
     error SELLER_NOT_OWNER();
     error TITLE_TOO_MANY_WORDS();
     error TOS_NOT_ACCEPTED();
@@ -157,6 +156,12 @@ contract CryptonftEncryptedListingNFT is ERC165, IERC721Metadata {
     uint256 public perByteFeeWei;   // fee per plaintext byte
     uint256 public flatMintFeeWei;  // flat mint fee
     uint256 public accumulatedFees; // fees collected (withdrawable by admin)
+
+    // ---------- Payouts that could not be sent ----------
+    // Refunds, sale proceeds and excess mint fees are sent directly. If the recipient cannot
+    // receive native coin (e.g. a contract without a payable receive function), the amount is
+    // credited here instead, and the recipient withdraws it to any address it chooses.
+    mapping(address => uint256) public pendingPayments;
 
     // ---------- Offer anti-spam controls ----------
     // Maximum offer expiry duration from creation time (seconds). Default: 7 days.
@@ -281,6 +286,9 @@ mapping(uint256 => mapping(address => Delivery)) private _deliveries;
     event OfferRulesUpdated(uint64 maxOfferDurationSec, uint256 minOfferPriceWei);
 
     event FeesWithdrawn(address indexed to, uint256 amountWei);
+
+    event PaymentDeferred(address indexed to, uint256 amountWei);
+    event PaymentWithdrawn(address indexed from, address indexed to, uint256 amountWei);
 
     // encryption / nft / market
     event EncryptionPublicKeySet(address indexed user, bytes32 pubKey);
@@ -560,12 +568,8 @@ event OfferFinalized(uint256 indexed tokenId, address indexed buyer, address ind
             emit ViewWrapUpdated(tokenId, true);
         }
 
-        // Refund any excess
-        uint256 refund = msg.value - requiredFee;
-        if (refund != 0) {
-            (bool ok, ) = payable(msg.sender).call{ value: refund }("");
-            if (!(ok)) revert REFUND_FAILED();
-        }
+        // Refund any excess (credited to pendingPayments if it cannot be sent)
+        _pay(msg.sender, msg.value - requiredFee);
     }
 
     // ---------- Token data views ----------
@@ -783,10 +787,9 @@ function setViewWrap(uint256 tokenId, bytes calldata viewWrap) external {
             delete _deliveries[tokenId][msg.sender];
         }
 
-        (bool ok, ) = payable(msg.sender).call{ value: amount }("");
-        if (!(ok)) revert REFUND_FAILED();
-
         emit OfferCancelled(tokenId, msg.sender);
+
+        _pay(msg.sender, amount);
     }
 
     function refundExpiredOffer(uint256 tokenId, address buyer) external nonReentrant {
@@ -805,10 +808,9 @@ function setViewWrap(uint256 tokenId, bytes calldata viewWrap) external {
             delete _deliveries[tokenId][buyer];
         }
 
-        (bool ok, ) = payable(buyer).call{ value: amount }("");
-        if (!(ok)) revert REFUND_FAILED();
-
         emit OfferCancelled(tokenId, buyer);
+
+        _pay(buyer, amount);
     }
 
     // ---------- Offers (seller accept) ----------
@@ -938,15 +940,41 @@ function finalizeOffer(uint256 tokenId) external nonReentrant {
     // Transfer
     _transfer(seller, buyer, tokenId);
 
-    // Pay seller from escrow
-    (bool ok, ) = payable(seller).call{ value: amount }("");
-    if (!(ok)) revert PAY_FAILED();
-
     emit OfferFinalized(tokenId, buyer, seller, amount);
+
+    // Pay seller from escrow (credited to pendingPayments if it cannot be sent)
+    _pay(seller, amount);
 }
 
 
 
+
+    // ---------- Payouts ----------
+    /**
+     * Withdraw everything credited to the caller in pendingPayments.
+     * `to` can be any address, so a contract that cannot receive native coin can send its
+     * refund or sale proceeds elsewhere.
+     */
+    function withdrawPayments(address payable to) external nonReentrant {
+        if (to == address(0)) revert ZERO_ADDR();
+        uint256 amount = pendingPayments[msg.sender];
+        if (amount == 0) revert NOTHING_TO_WITHDRAW();
+        pendingPayments[msg.sender] = 0;
+        (bool ok, ) = to.call{ value: amount }("");
+        if (!ok) revert WITHDRAW_FAILED();
+        emit PaymentWithdrawn(msg.sender, to, amount);
+    }
+
+    /// Send `amount` to `to`. If the transfer fails, credit it to pendingPayments[to] instead,
+    /// so no refund or payout can be blocked by the recipient.
+    function _pay(address to, uint256 amount) internal {
+        if (amount == 0) return;
+        (bool ok, ) = payable(to).call{ value: amount }("");
+        if (!ok) {
+            pendingPayments[to] += amount;
+            emit PaymentDeferred(to, amount);
+        }
+    }
 
     // ---------- Erase encrypted data from current state (scrub storage) ----------
     /**
