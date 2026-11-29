@@ -1399,6 +1399,6 @@ function finalizeOffer(uint256 tokenId, bytes32 expectedDeliveryHash) external n
         if (!(words > 0)) revert BAD_TITLE();
     }
 
-    // Accept native L1 (fees, escrow). Explicit receive to be safe with direct transfers.
-    receive() external payable {}
+    // No receive()/fallback: fees and escrow arrive only through mint() and createOffer(), and a
+    // plain transfer would be locked here with no way to recover it, so plain transfers revert.
 }
