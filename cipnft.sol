@@ -3,26 +3,37 @@
 pragma solidity ^0.8.20;
 
 /**
- * CryptonftEncryptedListingNFT (Browser-only reference implementation)
+ * CryptonftEncryptedListingNFT — CIPNFT reference contract, v1.1 (browser-only client)
  *
  * Core:
  * - Stores encrypted metadata fully on-chain (ciphertext only).
- * - Keeps a per-owner encrypted DEK "envelope" so only the current owner can decrypt.
+ * - Keeps a per-owner encrypted DEK "envelope" so only the current owner can decrypt:
+ *   classic (X25519 sealed box, 80 bytes) or post-quantum (ML-KEM-768 + XChaCha20-Poly1305, 1160 bytes).
  * - Optional plaintext "view key": if shared, anyone can decrypt metadata (via on-chain DEK wrap).
  *
- * Trading:
- * - On-chain listings: openToTransfer + price, discoverable via getListed().
- * - Escrowed offers: buyer deposits exact price; owner accepts by re-wrapping DEK to buyer and transferring atomically.
+ * Trading (the only way a token changes owner):
+ * - Listing: setListing(open, price), discoverable via listedCount()/listedTokenAt().
+ * - Offer: the buyer escrows the exact price (createOffer).
+ * - Deliver: the owner posts the DEK re-wrapped to the buyer's key (deliverOffer). No transfer, no payment.
+ * - Finalize: the buyer verifies the delivery off-chain, then calls finalizeOffer quoting its deliveryHash;
+ *   the contract installs the delivered envelope, transfers the token and pays the seller.
+ * - Until finalizeOffer the buyer may withdraw (cancelOffer); see the note on cancelOffer.
  *
  * Governance / UX:
  * - On-chain Terms of Service (TOS) text (versioned).
- * - Users must accept the CURRENT TOS on-chain before minting.
+ * - The CURRENT TOS must be accepted on-chain before minting, making an offer or delivering.
  * - Mint fees: (flat fee) + (per-byte fee * plaintext bytes), admin-updatable.
  * - Fees accumulate on the contract and can be withdrawn by admin without touching escrowed offers.
+ * - Payouts that cannot be sent are credited to pendingPayments and withdrawn with withdrawPayments.
+ *
+ * ERC-721: ownership reads, enumeration of owners' tokens and Transfer events follow ERC-721, so wallets
+ * and explorers can index tokens. approve, setApprovalForAll, transferFrom and safeTransferFrom always
+ * revert (TRANSFERS_DISABLED): a transfer without re-wrapping the envelope would leave the new owner
+ * unable to decrypt.
  *
  * IMPORTANT REALITIES:
- * - The chain cannot verify that a provided newOwnerEncDEK decrypts to the correct DEK (no X25519 on EVM).
- *   Clients must verify DEK correctness using dekHash (keccak256(DEK)).
+ * - The chain cannot verify that a provided newOwnerEncDEK decrypts to the correct DEK (no X25519 or
+ *   ML-KEM on the EVM). Clients must verify DEK correctness using dekHash (keccak256(DEK)).
  * - Previous owners can keep plaintext/keys once they have decrypted; revocation is not possible.
  * - "Erase from state" can scrub current storage slots, but cannot erase blockchain history.
  */
@@ -47,10 +58,6 @@ interface IERC721 is IERC165 {
     function transferFrom(address from, address to, uint256 tokenId) external;
     function safeTransferFrom(address from, address to, uint256 tokenId) external;
     function safeTransferFrom(address from, address to, uint256 tokenId, bytes calldata data) external;
-}
-
-interface IERC721Receiver {
-    function onERC721Received(address operator, address from, uint256 tokenId, bytes calldata data) external returns (bytes4);
 }
 
 interface IERC721Metadata is IERC721 {
@@ -85,7 +92,6 @@ contract CryptonftEncryptedListingNFT is ERC165, IERC721Metadata {
     error BUYER_KEY_CHANGED();
     error CIPHER_TOO_SMALL();
     error DELIVERY_MISMATCH();
-    error DISABLED_USE_ACCEPT_OFFER();
     error EMPTY_TOS();
     error ERASE_IN_PROGRESS();
     error EXPIRED();
@@ -93,7 +99,6 @@ contract CryptonftEncryptedListingNFT is ERC165, IERC721Metadata {
     error META_TOO_LARGE();
     error NOTHING_TO_WITHDRAW();
     error NOT_ADMIN();
-    error NOT_AUTH();
     error NOT_CURRENT_TOS();
     error NOT_DELIVERED();
     error NOT_EXPIRED();
@@ -118,7 +123,7 @@ contract CryptonftEncryptedListingNFT is ERC165, IERC721Metadata {
     error STALE_DELIVERY();
     error TITLE_TOO_MANY_WORDS();
     error TOS_NOT_ACCEPTED();
-    error UNSAFE_RECEIVER();
+    error TRANSFERS_DISABLED();
     error WITHDRAW_FAILED();
     error ZERO_ADDR();
 
@@ -179,10 +184,10 @@ contract CryptonftEncryptedListingNFT is ERC165, IERC721Metadata {
 
     mapping(uint256 => address) private _owners;
     mapping(address => uint256) private _balances;
-    // NOTE: Standard ERC721 approvals are intentionally not supported.
-    // Transfers must occur via finalizeOffer() so the DEK envelope is updated
-    // in the same state transition. Approve/transfer functions remain in the
-    // interface for compatibility but revert or return constants.
+    // NOTE: Standard ERC721 approvals and transfers are intentionally not supported.
+    // Transfers happen only in finalizeOffer(), which installs the buyer's DEK envelope
+    // in the same state transition. approve/setApprovalForAll/transferFrom/safeTransferFrom
+    // revert with TRANSFERS_DISABLED; getApproved/isApprovedForAll return constants.
 
     // ---------- Owner token index (on-chain enumeration) ----------
     // Enables enumeration of tokens owned by an address using contract state only (no event scanning).
@@ -193,7 +198,7 @@ contract CryptonftEncryptedListingNFT is ERC165, IERC721Metadata {
     // ---------- Encryption storage ----------
     struct TokenData {
         bytes metaCipher;     // nonce || ciphertext(tag included)
-        bytes ownerEncDEK;    // sealed-box(DEK) to current owner pubkey
+        bytes ownerEncDEK;    // DEK sealed to the current owner: classic sealed box (80) or ML-KEM-768 envelope (1160)
         bytes viewWrap;       // optional: nonce || aead(DEK) under viewKey-derived symmetric key
         bytes32 dekHash;      // keccak256(DEK) commitment for verification
         uint8  encMode;      // 0=classic envelope, 1=post-quantum envelope
@@ -316,7 +321,6 @@ mapping(uint256 => mapping(address => Delivery)) private _deliveries;
     event OfferCancelled(uint256 indexed tokenId, address indexed buyer);
     // The buyer took back its escrow after a delivery it could decrypt had been posted to it.
     event OfferWithdrawnAfterDelivery(uint256 indexed tokenId, address indexed buyer, address indexed seller, uint256 amountWei, bytes32 deliveryHash);
-    event OfferAccepted(uint256 indexed tokenId, address indexed buyer, uint256 amountWei);
 
 event OfferDelivered(uint256 indexed tokenId, address indexed buyer, address indexed seller, uint256 amountWei, bytes32 deliveryHash, uint32 tosVersion);
 event OfferDeliveryRevoked(uint256 indexed tokenId, address indexed buyer, address indexed seller);
@@ -415,6 +419,8 @@ event OfferFinalized(uint256 indexed tokenId, address indexed buyer, address ind
     }
 
     // ---------- ERC165 ----------
+    // ERC-721 is reported so wallets and explorers index ownership; its transfer and approval
+    // functions revert (see the contract header).
     function supportsInterface(bytes4 interfaceId) public view virtual override(ERC165, IERC165) returns (bool) {
         return
             interfaceId == type(IERC165).interfaceId ||
@@ -466,7 +472,7 @@ event OfferFinalized(uint256 indexed tokenId, address indexed buyer, address ind
 
     // ---------- ERC721 approvals (disabled) ----------
     function approve(address, uint256) external pure override {
-        revert DISABLED_USE_ACCEPT_OFFER();
+        revert TRANSFERS_DISABLED();
     }
 
     function getApproved(uint256 tokenId) public view override returns (address) {
@@ -475,7 +481,7 @@ event OfferFinalized(uint256 indexed tokenId, address indexed buyer, address ind
     }
 
     function setApprovalForAll(address, bool) external pure override {
-        revert DISABLED_USE_ACCEPT_OFFER();
+        revert TRANSFERS_DISABLED();
     }
 
     function isApprovedForAll(address, address) public pure override returns (bool) {
@@ -483,20 +489,20 @@ event OfferFinalized(uint256 indexed tokenId, address indexed buyer, address ind
     }
 
     /**
-     * WARNING: Standard ERC721 transfers are disabled to prevent "stranding"
-     * encrypted ownership transfers without re-encrypting the DEK envelope.
-     * Use acceptOffer() flow instead.
+     * WARNING: Standard ERC721 transfers are disabled: moving a token without re-wrapping its
+     * DEK envelope would leave the new owner unable to decrypt. Tokens change owner only through
+     * the offer flow (createOffer -> deliverOffer -> finalizeOffer).
      */
     function transferFrom(address, address, uint256) external pure override {
-        revert DISABLED_USE_ACCEPT_OFFER();
+        revert TRANSFERS_DISABLED();
     }
 
     function safeTransferFrom(address, address, uint256) external pure override {
-        revert DISABLED_USE_ACCEPT_OFFER();
+        revert TRANSFERS_DISABLED();
     }
 
     function safeTransferFrom(address, address, uint256, bytes calldata) external pure override {
-        revert DISABLED_USE_ACCEPT_OFFER();
+        revert TRANSFERS_DISABLED();
     }
 
     // ---------- Key registration ----------
@@ -520,11 +526,13 @@ event OfferFinalized(uint256 indexed tokenId, address indexed buyer, address ind
     // ---------- Mint ----------
     /**
      * metaCipher: nonce(24) || XChaCha20-Poly1305(ciphertext with 16-byte tag included)
-     * ownerEncDEK: sealed-box(DEK32) => 80 bytes
+     * ownerEncDEK: classic sealed box of DEK32 => 80 bytes, or
+     *              PQC: ML-KEM-768 ciphertext(1088) || nonce(24) || aead(DEK32, tag) => 1160 bytes
      * viewWrap: optional nonce(24) || aead(DEK32, tag) => 72 bytes
      *
      * Mint requires:
-     * - caller has set encryptionPubKey
+     * - caller has registered the key for the chosen mode (encryptionPubKey for classic,
+     *   pqcPubKey for PQC)
      * - caller has accepted CURRENT TOS (tosAccepted[msg.sender][tosVersionCurrent] == true)
      * - msg.value covers: flatMintFeeWei + perByteFeeWei * plaintextBytes
      *   where plaintextBytes = metaCipher.length - NONCE_BYTES - AEAD_TAG_BYTES
@@ -835,15 +843,6 @@ function setViewWrap(uint256 tokenId, bytes calldata viewWrap) external {
         _pay(buyer, amount);
     }
 
-    // ---------- Offers (seller accept) ----------
-    /**
-     * Seller accepts offer by:
-     * - re-wrapping DEK to buyerKeyRef snapshot stored in offer
-     * - optionally updating viewWrap
-     * - transfer NFT to buyer
-     * - pay the seller from escrow
-     */
-    
 // ---------- Offers (seller delivers) ----------
 /**
  * Seller delivers the re-wrapped DEK envelope to the buyer ON-CHAIN.
