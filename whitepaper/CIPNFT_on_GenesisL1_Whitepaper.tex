@@ -1,0 +1,755 @@
+% CIPNFT on GenesisL1 — whitepaper, version 1.1 (November 2026)
+% Build: make (pdflatex via latexmk; TeX Live with txfonts, tikz, listings).
+% `make publish` copies the PDF to the repository root, the file cipnft.com links to.
+% Version 1.0 (February 2026) is kept as CIPNFT_on_GenesisL1_Whitepaper_v1.0.pdf.
+\documentclass[10pt,twocolumn,letterpaper]{article}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath}
+\usepackage{txfonts}
+\usepackage[scaled=0.92]{helvet}
+\usepackage[margin=0.75in,columnsep=0.28in]{geometry}
+\usepackage{microtype}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,calc,fit}
+\usepackage{enumitem}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{listings}
+\usepackage[font=small,labelfont=rm]{caption}
+\usepackage{titlesec}
+\usepackage[hidelinks,pdftitle={CIPNFT on GenesisL1: Cryptographic Information Protocol NFTs (v1.1)},pdfauthor={Decentralized Science Labs},pdfsubject={CIPNFT protocol whitepaper, version 1.1}]{hyperref}
+
+\titleformat{\section}{\Large\bfseries}{\thesection}{0.8em}{}
+\titleformat{\subsection}{\large\bfseries}{\thesubsection}{0.8em}{}
+\titleformat{\subsubsection}{\normalsize\bfseries}{\thesubsubsection}{0.8em}{}
+\setlist{itemsep=1pt,topsep=3pt}
+\setlength{\parskip}{0pt}
+
+\newcommand{\DEK}{\mathsf{DEK}}
+\newcommand{\Keccak}{\mathsf{Keccak256}}
+\newcommand{\Enc}{\mathsf{Enc}}
+\newcommand{\Eown}{E_{\mathrm{owner}}}
+\newcommand{\Wview}{W_{\mathrm{view}}}
+\newcommand{\hd}{h_{d}}
+\newcommand{\code}[1]{\texttt{#1}}
+
+\lstset{basicstyle=\ttfamily\scriptsize,columns=fullflexible,breaklines=true,frame=single,
+  framesep=3pt,xleftmargin=4pt,xrightmargin=4pt,mathescape=true,captionpos=t,
+  abovecaptionskip=2pt,belowcaptionskip=4pt}
+
+\tikzset{
+  box/.style={draw,rounded corners=3pt,fill=black!3,align=center,inner sep=5pt,font=\small},
+  arr/.style={-{Latex[length=2mm]},thick},
+  darr/.style={-{Latex[length=2mm]},thick,densely dashed}
+}
+
+\begin{document}
+
+\twocolumn[{%
+\begin{center}
+{\LARGE\bfseries CIPNFT on GenesisL1: Cryptographic Information Protocol NFTs\\
+for Confidential Intellectual Property Tokenization and Exchange\par}
+\vspace{6pt}
+{\large A Post-Quantum-Aware, Ledger-Agnostic Architecture for DeSci Data Governance and Secure IP Transfer\par}
+\vspace{8pt}
+{\large Decentralized Science Labs\par}
+\vspace{2pt}
+{\small\ttfamily (reference implementation: browser-only client + on-chain encrypted metadata NFT contract)\par}
+\vspace{8pt}
+{\small Version 1.1 \textperiodcentered{} November 2026 \quad (version 1.0: February 2026)\par}
+\vspace{14pt}
+\end{center}
+}]
+
+\section*{Abstract}
+The current reference deployment is implemented and operated exclusively on \textbf{GenesisL1}, an \textbf{EVM-capable Layer-1 blockchain} chosen to run this class of on-chain encrypted-metadata systems without depending on L2-specific trust or off-chain custodians.
+
+Decentralized Science (DeSci) and broader intellectual property (IP) markets are increasingly constrained by a structural tension: open infrastructures excel at coordination, timestamping, and settlement, yet most valuable scientific artifacts---negative results, private datasets, trade secrets, pre-publication manuscripts, and commercialization pathways---require controlled disclosure. This paper introduces CIPNFT (Cryptographic Information Protocol Non-Fungible Token), a protocol and reference dApp for \emph{fully on-chain encrypted metadata} NFTs enabling confidential data custody, verifiable integrity, and buyer-safe transfer with escrowed payments. CIPNFT stores ciphertext on-chain and maintains a compact, updatable \emph{key envelope} that is re-wrapped to the new owner upon transfer, so only the current owner (or an optional view-key holder) can decrypt. Unlike conventional NFT designs that outsource metadata to mutable web servers or rely on opaque custodians, CIPNFT makes the ciphertext a first-class, consensus-protected object. In this sense, CIPNFT functions as an \emph{IP tokenization protocol}: it tokenizes a cryptographic capability (the right to decrypt a specific encrypted knowledge capsule) rather than attempting to tokenize information itself.
+
+The protocol supports two envelope modes: (i) a standard public-key ``sealed box'' envelope (based on X25519 and a proven AEAD construction), and (ii) an optional post-quantum envelope based on ML-KEM-768 combined with XChaCha20-Poly1305 to protect confidentiality against adversaries with large-scale quantum computers. Crucially, CIPNFT includes a two-phase sale mechanism (\emph{deliver} then \emph{finalize}) that forces the buyer to verify decryption correctness before releasing escrowed payment, addressing a fundamental fairness failure of encrypted-asset transfers on blockchains. Since version~1.1, finalization is bound to the exact delivery and token state the buyer verified.
+
+We provide a precise specification of the on-chain data model, the client cryptographic pipeline, and the deal-flow state machine, including a complete Alice-and-Bob example for IP sale finalization. We analyze security, limitations (notably the impossibility of cryptographic revocation after disclosure, and the boundary between what the contract enforces and what the governing terms enforce), and offer a forward-looking discussion on ledger survivability: how CIPNFT can outlive any particular blockchain by preserving a self-describing cryptographic ``data capsule'' that can be migrated or re-instantiated without forfeiting confidentiality guarantees. Version~1.1 incorporates the outcome of an independent security review by Sherlock (November 2026).
+
+\medskip
+\noindent\textbf{Keywords:} encrypted NFTs, intellectual property, IP tokenization, tokenization, confidential data exchange, DeSci, escrow, post-quantum cryptography, ML-KEM-768, XChaCha20-Poly1305, key envelopes, on-chain metadata, ledger migration.
+
+\medskip
+\noindent\fbox{\parbox{\dimexpr\columnwidth-2\fboxsep-2\fboxrule}{\small
+\textbf{What changed in version 1.1}
+\begin{itemize}[leftmargin=1.1em]
+\item Finalization quotes a delivery hash and checks a per-token sale nonce: a buyer pays only for the delivery and token state it verified (Section~\ref{sec:binding}).
+\item A buyer withdrawing escrow after a delivery is stated as a design boundary: a matter for the governing terms, recorded on-chain (N4, Section~\ref{sec:withdraw}).
+\item Buyers and sellers must accept the current on-chain Terms; the versions are recorded (Sections~\ref{sec:offer}, \ref{sec:deliver}).
+\item Refunds and proceeds that cannot be sent are credited and withdrawable (Section~\ref{sec:payouts}).
+\item ERC-721 read interface clarified; plain transfers to the contract are rejected (Sections~\ref{sec:transfers}, \ref{sec:impl11}).
+\item Security review (Section~\ref{sec:review}); planned seller-safe release mode (Section~\ref{sec:sellersafe}).
+\end{itemize}}}
+
+\section{Introduction}
+\textbf{CIPNFT as IP tokenization.} At a protocol level, CIPNFT can be viewed as \emph{IP tokenization} for confidential knowledge: the NFT represents a transferable, verifiable capability to decrypt a specific ciphertext capsule, and market operations (listing, escrowed offers, delivery, finalization) provide an auditable mechanism for licensing or sale. Hence, the ``token'' is not a claim that the underlying idea becomes scarce; it is a portable, consensus-tracked handle over a cryptographic access right.
+
+Blockchains provide public verifiability, globally consistent ordering, and programmable settlement. For science and IP markets, these primitives are attractive for: timestamped provenance, reproducible audit trails, automated licensing, and new funding mechanisms. Yet public ledgers also create an immediate confidentiality problem: if research artifacts or proprietary datasets are published in plaintext, they are instantly and irrevocably disclosed.
+
+Most NFT infrastructures respond by storing only a pointer (URL) to metadata and placing the data behind a private server, a cloud bucket, or a gated API. This approach reintroduces trusted intermediaries and introduces fragility: link rot, centralized censorship, mutable metadata, and uncertain long-term availability. Recent analyses show significant centralization of NFT metadata hosting in practice, undermining the permanence narrative of NFTs.
+
+CIPNFT addresses this tension directly by elevating ciphertext to a native on-chain object. The protocol is built around a simple but powerful idea:
+\begin{quote}\itshape
+Store only ciphertext (and integrity commitments) on-chain, while transferring decryption capability through an updatable key envelope that is tied to token ownership.
+\end{quote}
+This design makes confidentiality a cryptographic property rather than an access-control policy enforced by a server. The blockchain acts as a durable, censorship-resistant publication layer for encrypted artifacts, while access is mediated by transferable cryptographic capability.
+
+\subsection{Contributions}
+This paper contributes:
+\begin{enumerate}
+\item A formalized architecture for on-chain encrypted metadata NFTs, including precise byte-level layout and a commitment-based verification mechanism for envelope correctness.
+\item A buyer-safe escrowed sale design with a two-step transfer (deliver then finalize) that prevents payment release for incorrect key re-wrapping, with finalization bound to the delivery the buyer verified.
+\item An optional post-quantum envelope mode (ML-KEM-768) that can be used for long-lived IP confidentiality under plausible quantum adversaries.
+\item A DeSci-focused framework for secure knowledge transfer and private dataset governance, including licensing and deal finalization flows.
+\item A ledger-survivability analysis showing how CIPNFT can be re-instantiated on a different chain without abandoning the core confidentiality model.
+\end{enumerate}
+
+\subsection{Scope and disclaimers}
+The reference implementation described here consists of: (i) a Solidity smart contract implementing an ERC-721-like interface with deliberate transfer restrictions to preserve envelope correctness, and (ii) a browser-only client using EIP-1193 wallet connectivity and local cryptography (libsodium and an ML-KEM-768 implementation).
+
+This paper is technical, not legal advice. CIPNFT can encode licensing terms and acceptance proofs, but enforceability depends on jurisdiction, contracting, and governance design. The reference contract was reviewed in an independent security audit by Sherlock (16--26 November 2026). Version~1.1 of the contract and of this paper incorporate the outcome (Section~\ref{sec:review}); Sherlock's fix review and final report were pending at the time of writing. The implementation remains a reference design: deployments in other settings should be reviewed in their own context.
+
+\section{Problem Statement}
+We consider a recurring pattern in DeSci and IP markets:
+\begin{enumerate}
+\item An owner holds valuable information $M$ (e.g., a dataset manifest, a protocol description, an invention disclosure, an unpublished manuscript).
+\item The owner wants to timestamp and commit to $M$ in a public, verifiable system.
+\item The owner may wish to sell or license $M$ to a counterparty in a way that:
+\begin{enumerate}[label=(\alph*)]
+\item hides $M$ from everyone else,
+\item preserves integrity and provenance,
+\item provides a fair exchange (no payment without correct access; no access without payment),
+\item is compatible with long-term confidentiality needs.
+\end{enumerate}
+\end{enumerate}
+Of the two halves of (c), the first is enforced by the contract; the second rests on the governing terms and the on-chain record of the deal (Section~\ref{sec:withdraw}).
+
+A na\"ive approach is to encrypt $M$ off-chain and store ciphertext $C$ on a server; the seller then transfers the decryption key to the buyer after receiving payment. This fails under adversarial conditions: the buyer cannot verify correctness pre-payment; the seller cannot credibly commit to the encrypted content; and the availability depends on server uptime.
+
+We therefore seek a design in which:
+\begin{itemize}
+\item The ciphertext $C$ is published on-chain under consensus durability.
+\item The decryption capability is transferable and bound to NFT ownership.
+\item The deal flow never releases payment without a delivery the buyer verified, and records each step so that the parties' terms can settle the rest.
+\end{itemize}
+
+\section{Design Goals and Non-goals}
+\subsection{Goals}
+\textbf{G1: On-chain ciphertext durability.} The ciphertext should be stored fully on-chain (not merely referenced), ensuring availability and immutability as long as the ledger persists.
+
+\textbf{G2: Confidentiality under public observation.} Anyone can read the chain state; confidentiality must come from cryptography, not access control.
+
+\textbf{G3: Transferable decryption capability.} Ownership transfer should correspond to the ability to decrypt, via a re-wrapped envelope.
+
+\textbf{G4: Buyer-safe exchange.} A buyer depositing payment into escrow should not be forced to pay unless decryption correctness can be verified, and then only for the delivery it verified.
+
+\textbf{G5: Post-quantum option.} The protocol should support a post-quantum envelope mode for long-lived secrets.
+
+\textbf{G6: Ledger survivability.} The protocol should be instantiable across ledgers; data capsules should be migratable without losing confidentiality guarantees.
+
+\subsection{Non-goals}
+\textbf{N1: Revocation / DRM.} If a party legitimately learns $M$, cryptography cannot prevent them from copying it. CIPNFT is not digital rights management.
+
+\textbf{N2: Perfect unlinkability.} On-chain ciphertext sizes, listing prices, and transaction patterns can leak metadata.
+
+\textbf{N3: On-chain correctness verification of envelope decryption.} Without suitable cryptographic precompiles, a typical EVM cannot verify X25519 or ML-KEM-768 decapsulation; verification is performed client-side.
+
+\textbf{N4: On-chain enforcement of payment after disclosure.} Once a buyer can decrypt a delivered envelope, no contract can take that knowledge back. Because the contract cannot tell a faulty delivery from a correct one (N3), the buyer may withdraw escrow until finalization. A buyer who withdraws after a correct delivery is in breach of the governing terms, not of the protocol (Section~\ref{sec:withdraw}).
+
+\section{System Model and Notation}
+\subsection{Entities}
+We use the following entities:
+\begin{itemize}
+\item \textbf{Owner / Seller (Alice):} holds private key material and can decrypt and re-wrap the token's DEK.
+\item \textbf{Buyer (Bob):} wishes to acquire decryptability through escrowed purchase.
+\item \textbf{Blockchain / Contract ($L$):} a ledger that stores ciphertext and enforces transfer / escrow rules.
+\item \textbf{Client ($C$):} browser-only software that performs cryptography locally.
+\end{itemize}
+
+\subsection{Threat model}
+The adversary can:
+\begin{itemize}
+\item read all on-chain state and transactions,
+\item submit transactions and observe mempool activity,
+\item attempt to purchase, front-run, or spam offers,
+\item act as a dishonest seller or buyer within a sale,
+\item compromise user browsers (outside the scope of cryptography).
+\end{itemize}
+We assume standard cryptographic hardness of the chosen primitives and that users protect their private seeds.
+
+\subsection{Notation}
+Let:
+\begin{itemize}
+\item $M$ be plaintext metadata (UTF-8 bytes), bounded in size.
+\item $\DEK \leftarrow \{0,1\}^{256}$ be a random 32-byte data-encryption key.
+\item $\Keccak(\cdot)$ be Keccak-256 (as used by Ethereum), producing a 32-byte digest.
+\item XChaCha20-Poly1305 be an AEAD scheme with 24-byte nonce and 16-byte tag.
+\item $\mathsf{Seal}(\cdot)$ denote anonymous public-key encryption (sealed box) to a recipient public key.
+\item $n$ be a token's sale nonce and $\hd$ a delivery hash (Section~\ref{sec:binding}).
+\end{itemize}
+
+\section{Cryptographic Construction}
+\subsection{Core encapsulation principle}
+A CIPNFT token is a \emph{cryptographic capsule}:
+\[ \mathcal{T} = \langle C, \Eown, \Wview, h \rangle \]
+where:
+\begin{itemize}
+\item $C$ is on-chain ciphertext of $M$ under $\DEK$,
+\item $\Eown$ is an owner-only envelope containing $\DEK$,
+\item $\Wview$ is an optional ``view-key wrap'' of $\DEK$,
+\item $h = \Keccak(\DEK)$ is a commitment to the DEK.
+\end{itemize}
+
+\subsection{Associated data binding}
+To prevent replay of ciphertext across contracts or chains, the reference implementation uses associated data
+\[ \mathsf{AAD} \leftarrow \mathsf{Encode}(\code{chainId}, \code{contractAddress}). \]
+Then encryption uses
+\[ C \leftarrow \mathit{nonce} \parallel \text{XChaCha20-Poly1305}.\Enc_{\DEK}(M; \mathsf{AAD}). \]
+Decryption checks the tag under the same AAD.
+
+\textbf{Interpretation.} This does not ``secure the blockchain''; rather it domain-separates ciphertext so an adversary cannot copy ciphertext and claim it belongs to a different contract context without detection. For ledger migration, CIPNFT can either (i) re-encrypt under the new AAD, or (ii) treat the original AAD as part of the capsule context; see Section~\ref{sec:survive}.
+
+\subsection{Key envelope modes}
+CIPNFT supports two mutually exclusive envelope modes for $\Eown$.
+
+\subsubsection{Mode 0: Classic sealed box}
+Let $(pk_u, sk_u)$ be the user encryption key pair, with $pk_u \in \{0,1\}^{256}$ (32 bytes) in X25519 format. Then
+\[ \Eown \leftarrow \mathsf{Seal}_{pk_{\mathrm{owner}}}(\DEK), \]
+implemented as \code{crypto\_box\_seal} in libsodium. This is an anonymous envelope: the recipient can decrypt but cannot identify the sender by cryptographic means.
+
+\textbf{Size.} For a 32-byte message, the sealed box has 48 bytes of overhead, producing an 80-byte envelope.
+
+\subsubsection{Mode 1: Post-quantum envelope}
+Let $pk^{\mathrm{PQC}}_u$ be an ML-KEM-768 public key (1184 bytes in the reference implementation). Encapsulation produces:
+\[ (ct, ss) \leftarrow \mathsf{KEM.Encaps}(pk^{\mathrm{PQC}}_{\mathrm{owner}}), \]
+where $ss \in \{0,1\}^{256}$ is a 32-byte shared secret. Then $\DEK$ is wrapped under $ss$ using AEAD with the same AAD:
+\begin{align*}
+\Eown \leftarrow{}& ct \parallel \mathit{nonce}_e \parallel{}\\
+&\text{XChaCha20-Poly1305}.\Enc_{ss}(\DEK; \mathsf{AAD}).
+\end{align*}
+
+\textbf{Size.} In ML-KEM-768, $ct$ is 1088 bytes. The AEAD wrap adds 24-byte nonce and 16-byte tag for a 32-byte message, totaling:
+\[ |\Eown| = 1088 + 24 + (32 + 16) = 1160 \text{ bytes}. \]
+
+\subsection{Optional view key wrap}
+A view key enables controlled disclosure to non-owners without changing token ownership. Let $v$ be a human-shareable view key string. Derive a symmetric key via a hash:
+\[ K_v \leftarrow H(v), \]
+where the reference uses BLAKE2b-256 (libsodium \code{crypto\_generichash}) for $K_v \in \{0,1\}^{256}$. Then:
+\[ \Wview \leftarrow \mathit{nonce}_v \parallel \text{XChaCha20-Poly1305}.\Enc_{K_v}(\DEK; \varnothing). \]
+Anyone who learns $v$ can recover $\DEK$ and decrypt $C$. The view key can be rotated by the current owner by rewriting $\Wview$.
+
+\subsection{Commitment for envelope correctness}
+Because the chain cannot verify that a provided $\Eown$ decrypts to the correct DEK, we store:
+\[ h \leftarrow \Keccak(\DEK). \]
+Clients validate a decrypted DEK by checking $\Keccak(\DEK) = h$ before attempting metadata decryption.
+
+\begin{figure*}[t]
+\centering
+\begin{tikzpicture}[node distance=10mm and 12mm]
+\node[box,minimum width=30mm,minimum height=13mm] (plain) {Plaintext\\ $M$};
+\node[box,right=of plain,minimum width=40mm] (aead) {AEAD\\ \textsf{XChaCha20-Poly1305}\\ key: $\DEK$\\ AAD: (\code{chainId}, \code{contract})};
+\node[box,right=of aead,minimum width=38mm,minimum height=13mm] (cipher) {Ciphertext\\ $C$\\ \footnotesize $n \parallel \Enc_{\DEK}(M; \mathsf{AAD})$};
+\node[box,below=10mm of aead,minimum width=40mm] (rand) {Random\\ $\DEK \in \{0,1\}^{256}$};
+\node[box,minimum width=30mm] (view) at (plain |- rand) {Optional\\ view wrap\\ $\Wview$};
+\node[box,minimum width=38mm] (owner) at (cipher |- rand) {Owner envelope\\ $\Eown$\\ \footnotesize Classic or PQC};
+\node[box,below=8mm of rand,minimum width=40mm] (commit) {Commitment\\ $h = \Keccak(\DEK)$};
+\node[box,below=12mm of commit,minimum width=150mm] (capsule) {On-chain cryptographic capsule\\[2pt] $\mathcal{T} = (C,\ \Eown,\ \Wview,\ h,\ \code{encMode})$};
+\draw[arr] (plain) -- (aead);
+\draw[arr] (aead) -- (cipher);
+\draw[arr] (rand) -- (aead);
+\draw[arr] (rand) -- (view);
+\draw[arr] (rand) -- (owner);
+\draw[arr] (rand) -- (commit);
+\draw[arr] (commit) -- (capsule);
+\draw[arr] (view.south) -- (view.south |- capsule.north);
+\draw[arr] (owner.south) -- (owner.south |- capsule.north);
+\draw[arr] (cipher.south east) ++(-3mm,0) coordinate (cs) -- (cs |- capsule.north);
+\end{tikzpicture}
+\caption{Capsule schematic: ciphertext is consensus-durable on GenesisL1; decryptability is a transferable capability via the owner envelope.}
+\label{fig:capsule}
+\end{figure*}
+
+\section{On-Chain Protocol: Data Model and State Machine}
+\subsection{Token data layout (reference implementation)}
+The reference contract stores the following per-token fields:
+
+\smallskip
+\noindent{\small
+\begin{tabularx}{\columnwidth}{@{}>{\ttfamily}l >{\raggedright\arraybackslash}X@{}}
+\toprule
+\normalfont Field & Meaning \\
+\midrule
+metaCipher & Bytes: $n \parallel{}$ $\text{XChaCha20-Poly1305}.\Enc_{\DEK}(M;\mathsf{AAD})$; $|M| \le 64$\,KiB \\
+ownerEncDEK & Owner envelope (80\,B classic or 1160\,B PQC) \\
+viewWrap & Optional view-key wrap of DEK (72\,B) \\
+dekHash & $h = \Keccak(\DEK)$ commitment \\
+encMode & 0 = classic sealed-box, 1 = PQC envelope \\
+saleNonce & Sale nonce $n$: incremented on every transfer, on a title change and when an erase starts (v1.1) \\
+\bottomrule
+\end{tabularx}}
+
+\smallskip
+Additionally, the token includes: (i) a short human-readable title stored in plaintext (bounded by 80 bytes and 5 words), and (ii) the Terms-of-Service version required at mint time.
+
+\subsection{Why transfers are restricted}\label{sec:transfers}
+Standard ERC-721 allows arbitrary transfers via \code{transferFrom} and approvals. CIPNFT intentionally disables these because transferring ownership without updating \code{ownerEncDEK} would strand ciphertext under the wrong envelope, breaking the ``owner can decrypt'' invariant. Therefore, the reference contract redefines transfer semantics through an escrowed offer flow that updates the envelope in the same logical deal process.
+
+The ERC-721 read interface (\code{ownerOf}, \code{balanceOf}, \code{Transfer} events) is kept so that wallets and explorers can index tokens, and the contract reports ERC-721 through ERC-165 for that purpose. \code{approve}, \code{setApprovalForAll}, \code{transferFrom} and \code{safeTransferFrom} always revert with \code{TRANSFERS\_DISABLED}; integrators must not treat CIPNFT tokens as freely transferable.
+
+\subsection{Listings, offers, delivery, finalization}
+The protocol implements a discoverable on-chain marketplace:
+\begin{itemize}
+\item An owner may list a token with an asking price.
+\item A buyer who has accepted the current Terms can create an offer by escrow-depositing the exact asking price until expiry.
+\item The seller, likewise bound by the current Terms, delivers by posting a re-wrapped envelope for that buyer; the contract records a delivery hash.
+\item The buyer finalizes after verifying correctness, quoting the delivery hash of what it verified; the contract then transfers the token and releases escrow.
+\end{itemize}
+This two-phase design is essential: the seller cannot be paid until the buyer has an opportunity to decrypt and validate.
+
+\subsection{State machine}
+Figure~\ref{fig:state} shows the token market states. Until finalization, the buyer may withdraw its offer, or let it expire, and recover the escrow (Section~\ref{sec:withdraw}).
+
+\begin{figure*}[t]
+\centering
+\begin{tikzpicture}[node distance=7mm]
+\tikzset{st/.style={box,minimum width=62mm,minimum height=11mm}}
+\node[st] (mint) {\textbf{Minted}\\ \footnotesize(ciphertext + envelopes + commitment)};
+\node[st,below=of mint] (list) {\textbf{Listed}\\ \footnotesize(price, open for offers)};
+\node[st,below=of list] (offer) {\textbf{Offer created}\\ \footnotesize(buyer accepted the Terms and escrows payment)};
+\node[st,below=of offer] (deliv) {\textbf{Delivered}\\ \footnotesize(seller posts buyer-specific envelope; delivery hash $\hd$ recorded)};
+\node[st,below=of deliv] (fin) {\textbf{Finalized}\\ \footnotesize(finalize quotes $\hd$; transfer + escrow released)};
+\node[box,minimum width=34mm,minimum height=11mm,right=10mm of list] (held) {\textbf{Held}\\ \footnotesize(not listed)};
+\node[box,minimum width=40mm,minimum height=11mm,left=10mm of deliv] (wd) {\textbf{Withdrawn / expired}\\ \footnotesize(escrow refunded; recorded\\ \footnotesize if after a delivery)};
+\draw[arr] (mint) -- (list);
+\draw[arr] (list) -- (offer);
+\draw[arr] (offer) -- (deliv);
+\draw[arr] (deliv) -- node[right,font=\footnotesize\itshape]{buyer verifies, then finalizes} (fin);
+\draw[darr] (list) -- (held);
+\draw[darr] (held.north) |- (mint.east);
+\draw[darr] (held.south) |- (fin.east);
+\draw[darr] (offer.west) -| (wd.north);
+\draw[darr] (deliv.west) -- (wd.east);
+\end{tikzpicture}
+\caption{Token market state machine (GenesisL1 reference deployment): transfers are mediated by escrow so the buyer can verify decryptability before funds are released; finalization is bound to the verified delivery.}
+\label{fig:state}
+\end{figure*}
+
+\section{Client Architecture: Browser-Only Cryptography}
+\subsection{Rationale}
+Placing encryption in the browser reduces trust in centralized backends. The client:
+\begin{itemize}
+\item generates or derives encryption identities locally,
+\item performs AEAD encryption/decryption,
+\item re-wraps envelopes during sale,
+\item verifies envelope correctness using $h = \Keccak(\DEK)$,
+\item reads a delivery at a single block and computes its delivery hash before finalizing (v1.1).
+\end{itemize}
+No plaintext needs to be sent to a server.
+
+\subsection{Key identities}
+The client maintains two independent encryption identities:
+\begin{enumerate}
+\item \textbf{Classic identity:} X25519 key pair derived from a 32-byte seed.
+\item \textbf{PQC identity:} ML-KEM-768 key pair derived from a raw seed (library-defined size).
+\end{enumerate}
+\textbf{Wallet-signature-derived seeds.} For usability, the reference implementation can derive seeds from an EIP-191 style wallet signature over a domain-separated message containing origin, account, chain ID, and contract address. This reduces friction but introduces an important caveat: some wallets may not produce deterministic signatures. Therefore, the client supports explicit seed export/import and on-chain key registration.
+
+\section{Protocol Flows}
+\subsection{Flow 1: Key registration}
+Before minting or receiving encrypted tokens, a user registers their public encryption key on-chain:
+\begin{itemize}
+\item Classic mode registers a 32-byte X25519 public key.
+\item PQC mode registers the 1184-byte ML-KEM-768 public key.
+\end{itemize}
+This registration binds the wallet address to an encryption public key used in envelopes.
+
+\subsection{Flow 2: Minting an encrypted IP token}
+To mint, the owner (Alice) selects an envelope mode and provides plaintext metadata $M$. The client computes $(C, \Eown, \Wview, h)$ and submits them to the contract with required fees (Listing~\ref{lst:mint}). The chain stores ciphertext and envelope; $M$ never appears on-chain.
+
+\begin{lstlisting}[float=tb,label=lst:mint,caption={Algorithm: Encrypt-and-mint (client-side)}]
+Inputs: plaintext M, title T, owner pubkey pk_owner, mode in {classic, pqc}
+Parameters: AAD = Encode(chainId, contractAddress)
+
+1. DEK $\leftarrow_{\$}$ {0,1}^256
+2. C $\leftarrow$ nonce || XChaCha20-Poly1305.Enc_DEK(M; AAD)
+3. if mode = classic:
+      E_owner $\leftarrow$ Seal_{pk_owner}(DEK)           // 80 bytes
+   else if mode = pqc:
+      (ct, ss) $\leftarrow$ ML-KEM-768.Encaps(pk_owner)   // ct 1088B, ss 32B
+      E_owner $\leftarrow$ ct || nonce_e || XChaCha20-Poly1305.Enc_ss(DEK; AAD)   // 1160B
+4. h $\leftarrow$ Keccak256(DEK)
+5. Optional: W_view $\leftarrow$ nonce_v || XChaCha20-Poly1305.Enc_{H(viewKey)}(DEK)
+6. Call contract.mint(T, C, E_owner, h, W_view, encMode) with fee
+\end{lstlisting}
+
+\subsection{Flow 3: Viewing/decrypting}
+A party can decrypt either:
+\begin{enumerate}
+\item as the owner: open $\Eown$ with their private key to obtain DEK, or
+\item as a view-key holder: open $\Wview$ using the view key to obtain DEK.
+\end{enumerate}
+Then verify $\Keccak(\DEK) = h$ and decrypt $C$ under DEK.
+
+\section{Deal Design: Buyer-Safe Finalization}
+\subsection{Motivation}
+Encrypted asset markets face a fundamental asymmetry:
+\begin{quote}
+If the ciphertext is public, only the seller can produce a key-wrapped envelope for the buyer---and the chain cannot verify it is correct.
+\end{quote}
+A seller could provide an incorrect envelope and still attempt to receive payment. Therefore CIPNFT introduces a \emph{two-step} deal:
+\begin{enumerate}
+\item \textbf{Deliver}: seller posts the re-wrapped envelope on-chain (no transfer, no payment).
+\item \textbf{Finalize}: buyer verifies decryption correctness off-chain, then calls finalize to transfer and pay.
+\end{enumerate}
+
+\subsection{Offer escrow}\label{sec:offer}
+An offer is created by depositing exact asking price into escrow, along with:
+\begin{itemize}
+\item an expiry timestamp,
+\item a snapshot of the buyer's encryption public key reference.
+\end{itemize}
+Key snapshotting prevents the buyer from changing their registered key after the offer is made (which could otherwise invalidate delivery). Since v1.1 the buyer must have accepted the current on-chain Terms, and the accepted version is recorded in the \code{OfferCreated} event.
+
+\subsection{Deliver}\label{sec:deliver}
+The seller:
+\begin{enumerate}
+\item decrypts the current owner envelope to recover DEK,
+\item produces a new envelope under the buyer's public key,
+\item posts it via \code{deliverOffer(tokenId, buyer, newOwnerEncDEK, newViewWrap)}.
+\end{enumerate}
+No funds are released. The seller must have accepted the current Terms. The contract records the token's sale nonce $n$ and the delivery hash $\hd$ (Section~\ref{sec:binding}), and emits $\hd$ with the seller's Terms version in \code{OfferDelivered}. A later delivery to the same buyer replaces the earlier one; no delivery is possible while the token's data is being erased.
+
+\subsection{Finalize}
+The buyer:
+\begin{enumerate}
+\item retrieves the delivered envelope,
+\item decrypts it using their private key to obtain DEK,
+\item checks $\Keccak(\DEK) = h$ and validates that $C$ decrypts,
+\item calls \code{finalizeOffer(tokenId, $\hd$)}, where $\hd$ is the delivery hash of the bytes checked in steps 1--3.
+\end{enumerate}
+The contract checks that the stored delivery still has hash $\hd$ and was made at the token's current sale nonce. It then updates the on-chain owner envelope, transfers the NFT, and pays the seller from escrow.
+
+\subsection{Delivery binding (v1.1)}\label{sec:binding}
+Finalization must settle exactly what the buyer verified. Version~1.0 settled whatever delivery and token data were stored when \code{finalizeOffer} executed, so a seller could replace a verified delivery, or erase the capsule, before the buyer's transaction landed; and a delivery made before a resale became valid again if the token returned to the same seller. Version~1.1 closes both gaps with two mechanisms.
+
+\textbf{Delivery hash.} Each delivery stores
+\begin{align*}
+\tau &= \Keccak(\text{``CIPNFT.delivery.v1''}),\\
+\hd &= \Keccak\big(\mathsf{abi.encode}(\tau,\ \code{chainId},\ \code{contract},\\
+&\qquad \code{tokenId},\ \code{buyer},\ \code{seller},\ n,\\
+&\qquad \Keccak(E_{\mathrm{buyer}}),\ \Keccak(\Wview'))\big),
+\end{align*}
+where $\tau$ is a domain tag, $E_{\mathrm{buyer}}$ the delivered envelope and $\Wview'$ the delivered view wrap (possibly empty). The buyer's client recomputes $\hd$ from the bytes it verified and passes it to \code{finalizeOffer}. A seller may still replace a delivery before finalization, but a replacement with different bytes has a different hash and the buyer's finalization is refused (\code{DELIVERY\_MISMATCH}) until the buyer has verified the new one.
+
+\textbf{Sale nonce.} Each token carries a counter $n$, incremented on every transfer, on a title change, and when an erase of its data starts. A delivery records $n$ and can be finalized only while the token is still at that nonce (\code{STALE\_DELIVERY}). A delivery therefore never survives a change of ownership, even if the token later returns to the same seller, nor a change to the public title or encrypted data the buyer verified.
+
+\subsection{Withdrawal after delivery: a matter for the terms}\label{sec:withdraw}
+Delivery is disclosure: once the buyer can open $E_{\mathrm{buyer}}$, it holds the DEK whether or not it pays. CIPNFT nevertheless lets the buyer withdraw its escrow (\code{cancelOffer}) until finalization, or recover it after expiry. This is deliberate. The contract cannot tell a faulty delivery from a correct one (N3), so removing the exit would let a seller deliver garbage and keep the buyer's money locked. And no on-chain remedy can un-disclose $M$ (N1).
+
+The protocol therefore enforces the buyer's side of the exchange and leaves the seller's side to the governing terms, which both parties accept on-chain (Sections~\ref{sec:offer}, \ref{sec:deliver}). A buyer who withdraws after a correct delivery has the decryption key without having paid; that is a contractual matter between attributable counterparties, to be resolved under the terms, not a protocol fault. To support such a claim, the chain keeps a permanent record:
+\begin{itemize}
+\item \code{TosAccepted}, \code{OfferCreated}, \code{OfferDelivered}: the Terms versions each party accepted;
+\item \code{OfferDelivered}: what was delivered, to whom and when ($\hd$); the delivered bytes are in the transaction calldata;
+\item \code{OfferWithdrawnAfterDelivery} (token, buyer, seller, amount, $\hd$): the buyer recovered its escrow while it could still have finalized that delivery. A delivery the seller made unusable first (by selling the token to someone else, changing its title, erasing or burning it) is not recorded against the buyer.
+\end{itemize}
+The record shows that a delivery was made and that the buyer withdrew; by itself it does not prove that the delivered envelope was correct. A seller who wants to prove that can retain the ephemeral X25519 secret of the sealed box (or, for PQC, the ML-KEM encapsulation randomness) and disclose it to an arbiter, who can then open the delivered envelope and check it against $h$. The reference client does not retain these secrets yet; this is future work.
+
+\subsection{Payouts that cannot be sent}\label{sec:payouts}
+Refunds, sale proceeds and excess mint fees are sent to their recipient directly. If the recipient cannot receive native coin (for example a contract without a payable receive function), the amount is credited to \code{pendingPayments} instead and the recipient withdraws it to any address with \code{withdrawPayments(to)}. No recipient can block a refund or lock escrow.
+
+\subsection{Planned: seller-safe release mode}\label{sec:sellersafe}
+For sellers who need payment to be enforced on-chain, a future version may offer an opt-in release mode in which nothing decryptable reaches the buyer before its payment is locked: the seller posts the key masked with a one-time pad; the buyer locks the payment; the seller reveals the pad key; payment settles unless the buyer proves on-chain, within a dispute window, that the revealed key does not match $h$. The buyer then forgoes inspecting the plaintext before paying, so the protection moves from the seller's side to the buyer's. This mode is not part of version~1.1.
+
+\begin{figure*}[t]
+\centering
+\begin{tikzpicture}[node distance=6mm]
+\tikzset{fs/.style={draw,rounded corners=3pt,fill=black!3,align=left,inner sep=6pt,text width=150mm,font=\small}}
+\node[fs] (s1) {\textbf{1. Bob creates an offer on GenesisL1 (on-chain).}\\ Bob accepts the current Terms, then calls \code{createOffer(tokenId, expiry)} and escrows the exact asking price.};
+\node[fs,below=of s1] (s2) {\textbf{2. Alice prepares delivery (off-chain).}\\ Alice decrypts the current owner envelope to recover $\DEK$, then re-wraps $\DEK$ to Bob's registered public key.};
+\node[fs,below=of s2] (s3) {\textbf{3. Alice delivers on GenesisL1 (on-chain).}\\ Seller posts \code{deliverOffer(tokenId, buyer, newOwnerEncDEK, newViewWrap)}. The contract records the delivery hash $\hd$. No payment is released yet.};
+\node[fs,below=of s3] (s4) {\textbf{4. Bob verifies decryptability (off-chain).}\\ Bob decrypts \code{newOwnerEncDEK} $\Rightarrow \DEK$, checks $\Keccak(\DEK) = h$, decrypts ciphertext $C$ to obtain $M$, and computes $\hd$ over the bytes he checked.};
+\node[fs,below=of s4] (s5) {\textbf{5. Bob finalizes on GenesisL1 (on-chain).}\\ Buyer calls \code{finalizeOffer(tokenId, $\hd$)}. If the delivery and the token are unchanged since Bob checked them, the contract transfers the NFT and releases escrow to Alice.};
+\draw[arr] (s1) -- (s2); \draw[arr] (s2) -- (s3); \draw[arr] (s3) -- (s4); \draw[arr] (s4) -- (s5);
+\end{tikzpicture}
+\caption{Buyer-safe deal flow (GenesisL1): deliver first, then finalize only after buyer validation, quoting the verified delivery.}
+\label{fig:flow}
+\end{figure*}
+
+\section{Alice--Bob Example: A Complete IP Sale}
+We now walk through a concrete scenario using the reference flow (Figure~\ref{fig:flow}).
+
+\subsection{Setup}
+Alice possesses an invention disclosure and experimental protocol $M$ and wants to sell exclusive access. She registers her encryption public key on-chain and accepts the current on-chain Terms.
+
+She mints token \#42 with:
+\begin{itemize}
+\item title: ``Neuroprobe Microfluidic Method'',
+\item ciphertext $C$ of her disclosure under $\DEK$,
+\item owner envelope $E_{\mathrm{Alice}}$ containing $\DEK$,
+\item commitment $h = \Keccak(\DEK)$,
+\item no view key (exclusive sale).
+\end{itemize}
+She lists the token at 10~L1.
+
+Bob is a biotech founder who wants to purchase. He registers his own encryption public key on-chain and accepts the current Terms.
+
+\subsection{Offer creation}
+Bob calls \code{createOffer(42, expiry)} with exactly 10~L1 as escrow. The contract records:
+\begin{itemize}
+\item \code{amountWei} = 10~L1,
+\item \code{expiry} = now + 7 days (bounded by protocol rules),
+\item \code{buyerKeyRef} = (Bob's pubkey snapshot).
+\end{itemize}
+
+\subsection{Delivery}
+Alice monitors offers and selects Bob. She fetches token data $(C, E_{\mathrm{Alice}}, \varnothing, h)$ from chain, decrypts $E_{\mathrm{Alice}}$ to recover $\DEK$, and checks $\Keccak(\DEK) = h$.
+
+She then produces:
+\[ E_{\mathrm{Bob}} \leftarrow \mathsf{Seal}_{pk_{\mathrm{Bob}}}(\DEK) \]
+(or the PQC envelope if the token is in PQC mode). She submits \code{deliverOffer(42, Bob, E\_Bob, newViewWrap)}. The contract records $\hd$; no transfer occurs and no payment is released.
+
+\subsection{Buyer verification}
+Bob retrieves the delivery from chain, decrypts $E_{\mathrm{Bob}}$ to get $\DEK$, and checks $\Keccak(\DEK) = h$. He then decrypts $C$ under $\DEK$ and obtains plaintext $M$, and computes $\hd$ over the delivery he checked. Only once this succeeds does Bob proceed.
+
+\subsection{Finalization}
+Bob calls \code{finalizeOffer(42, $\hd$)}. The contract verifies offer validity, that the stored delivery still has hash $\hd$ and was made at the token's current sale nonce, updates \code{ownerEncDEK} to $E_{\mathrm{Bob}}$, transfers token ownership to Bob, and releases the escrowed 10~L1 to Alice.
+
+\textbf{Outcome.} Alice gets paid only after Bob can decrypt. Bob gets the token (and future resale rights) only through a state transition that updates the envelope to his key.
+
+\textbf{If Bob withdraws instead.} Had Bob decrypted $M$ and called \code{cancelOffer} rather than \code{finalizeOffer}, he would have recovered his 10~L1. The chain would show Alice's delivery ($\hd$), the Terms both had accepted, and Bob's withdrawal after delivery. Alice's remedy then lies under the Terms (Section~\ref{sec:withdraw}).
+
+\section{IP Data Protection and DeSci Workflows}
+\subsection{Why DeSci needs confidentiality}
+DeSci aims to improve coordination, funding, and incentives in scientific production. However, scientific artifacts routinely traverse phases: private ideation $\rightarrow$ collaborative development $\rightarrow$ selective disclosure (review) $\rightarrow$ publication / commercialization. Each phase has different confidentiality requirements.
+
+CIPNFT supports these phases by treating an artifact as a cryptographic capsule whose decryptability is transferable or shareable via view keys.
+
+\subsection{Patterns enabled by CIPNFT}
+\textbf{GenesisL1 ecosystem primitive: PEPTL and CIPMolNFTs.} On GenesisL1, CIPNFT is intended to function as a reusable confidentiality primitive for domain-specific scientific assets. For example, in a PEPTL peptide design studio, candidate peptides (and associated design rationales, activity assays, or proprietary scoring models) can be tokenized as molecular NFTs (CIPMolNFTs) whose descriptive payloads are stored as CIPNFT encrypted capsules. This enables selective disclosure to collaborators, escrowed transfers to commercialization partners, and durable provenance for iterative molecular design workflows while preserving confidentiality prior to publication or patent filing.
+
+\textbf{P1: Private timestamping without disclosure.} A researcher can commit to a detailed method $M$ by minting ciphertext $C$ on-chain. This creates a public timestamp and immutable commitment without revealing the content.
+
+\textbf{P2: Controlled peer review.} A researcher can share a view key with reviewers (time-bounded operationally, not cryptographically), enabling decryption without transferring ownership.
+
+\textbf{P3: Collaboration and handoff.} A lab can transfer ownership of the capsule to a partner institution, moving decryptability through the owner envelope without relying on shared passwords or centralized vaults.
+
+\textbf{P4: IP sale or licensing with escrow.} Because the encrypted capsule is represented as an NFT, these workflows naturally support tokenized IP transfer and secondary-market licensing primitives on GenesisL1. The deliver/finalize mechanism protects the buyer's payment on-chain; the seller's side of the exchange rests on the Terms and the on-chain record (Section~\ref{sec:withdraw}). Licenses can be included in $M$ (e.g., a signed PDF hash and terms) and/or represented via auxiliary tokens.
+
+\textbf{P5: Secure dataset manifests.} Large datasets can be stored off-chain (e.g., IPFS/Arweave/S3) while the on-chain plaintext contains only an encrypted manifest: content hashes, chunking strategy, access policy, and keys for encrypted blobs. The token becomes a transferable access capability to verifiable data.
+
+\subsection{Limits: disclosure is irreversible}
+CIPNFT does not prevent a legitimate recipient from redistributing $M$. Instead, it provides: (i) cryptographic integrity and provenance, (ii) controlled capability transfer, (iii) auditable deal completion. These are necessary but not sufficient components of a broader DeSci governance stack.
+
+\section{Post-Quantum Resistance}
+\subsection{Quantum threat model}
+Large-scale quantum computers threaten classical public-key cryptography based on discrete logarithms and factoring. In particular, Shor's algorithm breaks elliptic-curve Diffie--Hellman and RSA in polynomial time. Therefore, any confidentiality that depends on X25519 may be compromised retroactively by a ``store-now-decrypt-later'' adversary.
+
+Symmetric cryptography is more resilient: Grover's algorithm provides at most a quadratic speedup for brute force search, effectively halving security bits. Thus 256-bit symmetric keys remain conservative under quantum attack.
+
+\subsection{Why envelope mode matters}
+In CIPNFT:
+\begin{itemize}
+\item The payload uses 256-bit symmetric AEAD (XChaCha20-Poly1305), which is robust.
+\item The envelope determines whether an adversary can obtain DEK.
+\end{itemize}
+Therefore the envelope is the main long-term confidentiality risk.
+
+\subsection{PQC envelope using ML-KEM-768}
+ML-KEM-768 is a module-lattice-based key encapsulation mechanism standardized by NIST (FIPS 203). It provides a public-key KEM that is believed secure against quantum adversaries under the Module-LWE assumption. CIPNFT uses ML-KEM-768 as follows:
+\begin{align*}
+(ct, ss) &\leftarrow \text{ML-KEM-768.Encaps}(pk^{\mathrm{PQC}}_{\mathrm{owner}}),\\
+\Eown &:= ct \parallel \mathit{nonce}_e \parallel{}\\
+&\qquad \text{XChaCha20-Poly1305}.\Enc_{ss}(\DEK; \mathsf{AAD}).
+\end{align*}
+This is a KEM--DEM-style hybrid: the KEM provides a shared secret, and AEAD wraps the DEK.
+
+\subsection{Migration from classic to PQC}
+A key advantage of the envelope architecture is upgradability:
+\begin{itemize}
+\item If a token was minted in classic mode, the owner can decrypt DEK and re-wrap to a PQC public key, but the contract stores the mode per token.
+\item The reference implementation treats mode as immutable per token for simplicity; a future version can support dual envelopes or mode upgrades.
+\end{itemize}
+
+\subsection{Hybrid envelopes (future direction)}
+For maximum robustness, a hybrid envelope can store both:
+\[ E = E_{\mathrm{classic}} \parallel E_{\mathrm{PQC}}, \]
+allowing decryption by either scheme during the transition era and preserving security if either classical or PQC assumptions fail. This increases on-chain storage costs but may be justified for high-value, long-lived IP.
+
+\section{Ledger Survivability and Protocol Migration}\label{sec:survive}
+\subsection{Protocol vs ledger}
+CIPNFT is a representation of a cryptographic capsule and a set of state transition rules for escrowed transfer. The protocol's longevity therefore depends on:
+\begin{itemize}
+\item the continued security of the cryptographic primitives,
+\item the ability to store bytes and enforce ownership rules on some ledger,
+\item the social/market recognition of continuity between instances.
+\end{itemize}
+
+\subsection{Why CIPNFT can outlive a chain}
+\textbf{GenesisL1 as canonical origin and design target.} Even though the canonical instance is deployed exclusively on GenesisL1 today (an EVM-capable L1), the capsule representation is portable as bytes and does not inherently depend on GenesisL1's consensus rule set. Even if a particular chain becomes unusable or economically irrelevant, a CIPNFT token can be reconstructed from:
+\[ \mathcal{T} = (C, \Eown, \Wview, h, \code{encMode}, \code{title}, \code{tosVersion}), \]
+which are all on-chain artifacts. This tuple is portable as data. Hence, the capsule can be migrated or wrapped on a new ledger without requiring the old chain to remain economically dominant. The confidentiality of $M$ depends on the secrecy of DEK and the security of the envelope, not on the chain's consensus algorithm.
+
+\subsection{Practical migration patterns}
+We outline two migration patterns.
+
+\textbf{Pattern A: Re-mint after decryption.} The current owner decrypts $M$, then re-encrypts and re-mints on the new chain under a new AAD context. This provides clean domain separation but requires access to plaintext.
+
+\textbf{Pattern B: Capsule preservation with continuity certificate.} The owner exports the capsule tuple $\mathcal{T}$ and mints a new token whose plaintext contains: (i) the full prior capsule tuple, and (ii) a signed statement linking old and new token IDs. Let $\sigma$ be a wallet signature on a message:
+\begin{multline*}
+\mathit{link} = \langle \mathit{oldChain}, \mathit{oldContract}, \mathit{oldTokenId},\\
+\mathit{newChain}, \mathit{newContract}, \mathit{newTokenId}, \Keccak(C \parallel h) \rangle.
+\end{multline*}
+This forms a portable audit trail. Clients can verify $\sigma$ under the owner's on-chain address history. In this model, decryption uses the original AAD context; the migrated token acts as a recognized wrapper.
+
+\textbf{Observation.} The reference implementation's use of $\mathsf{AAD} = (\code{chainId}, \code{contract})$ is a strong anti-replay defense within a chain ecosystem, but it means Pattern B requires clients to preserve the original AAD when decrypting legacy capsules. This is a solvable engineering issue: store the originating AAD context inside the migrated token and use it for decryption.
+
+\section{Security Analysis}
+\subsection{Confidentiality}
+Assuming:
+\begin{enumerate}
+\item XChaCha20-Poly1305 is IND-CPA/IND-CCA secure as AEAD,
+\item the envelope scheme is IND-CCA secure (classic sealed boxes) or KEM-secure (ML-KEM-768),
+\end{enumerate}
+then an on-chain adversary who observes $(C, \Eown, \Wview, h)$ learns nothing about $M$ beyond length and traffic patterns, unless they obtain DEK. Hence confidentiality is reduced to protecting envelope secrecy under the chosen cryptographic assumptions.
+
+\subsection{Integrity and authenticity of ciphertext}
+AEAD ensures integrity of $C$ under DEK and AAD. An adversary cannot modify $C$ without detection.
+
+\subsection{Envelope correctness and buyer safety}
+The chain cannot cryptographically verify that delivered envelopes decrypt to DEK. Instead, correctness is verified by the buyer client using $h = \Keccak(\DEK)$ and actual ciphertext decryption. The two-phase deliver/finalize flow ensures the seller cannot extract escrow without buyer verification. Since v1.1, finalization is also bound to the exact delivery and token state the buyer verified (Section~\ref{sec:binding}): the seller cannot replace a verified delivery, erase or retitle the capsule, or revive an old delivery after the token changed hands, and still be paid. The converse---that a buyer who has decrypted a delivery pays for it---is not enforced on-chain (N4, Section~\ref{sec:withdraw}).
+
+\subsection{Key compromise}
+If a user's local seed is compromised, adversaries can decrypt owned tokens and potentially re-wrap envelopes. Users should:
+\begin{itemize}
+\item keep derived seeds offline and back them up securely,
+\item rotate envelopes by updating \code{ownerEncDEK} after key rotation (supported for owners),
+\item prefer PQC mode for long-lived secrets.
+\end{itemize}
+
+\subsection{Impossibility of revocation}
+Once a buyer decrypts $M$, they can copy it. Thus confidentiality after disclosure is a legal and governance problem, not a cryptographic one. CIPNFT can, however, provide evidence of when a disclosure-capability changed hands.
+
+\subsection{State erasure}
+The reference contract includes a multi-transaction \code{eraseTokenData} procedure that scrubs current storage slots for $C$, envelopes, and commitments. This reduces exposure in the current state trie but cannot erase historical chain data or archival copies. Starting an erase makes outstanding deliveries stale, and no delivery can be made while an erase is in progress.
+
+\subsection{Payout liveness}
+Every refund and payout is either sent directly or credited for withdrawal to any address (Section~\ref{sec:payouts}), so no recipient can prevent its own or another party's funds from leaving escrow. The contract has no \code{receive} function: native coin reaches it only through \code{mint} and \code{createOffer}, so it cannot accumulate unrecoverable balances from plain transfers.
+
+\section{Implementation Notes (Reference Contract and Client)}
+\textbf{GenesisL1 deployment note.} The reference contract suite and browser client are deployed exclusively on GenesisL1, an EVM-compatible L1 chosen to run large on-chain ciphertext payloads together with escrowed deal finalization. Other EVM ledgers can host compatible instances, but GenesisL1 is the canonical deployment referenced by this whitepaper.
+
+\subsection{Byte limits}
+The reference contract enforces:
+\begin{itemize}
+\item $|M| \le 64$ KiB.
+\item $|C| \le |M| + 24 + 16$.
+\item $|\Eown| = 80$ (classic) or 1160 (PQC).
+\item $|\Wview| \in \{0, 72\}$.
+\end{itemize}
+
+\subsection{Terms-of-service and fee model}
+A versioned Terms-of-Service text is stored on-chain, and users must accept the current version before minting and, since v1.1, before making an offer or delivering. Mint fees are linear in plaintext size:
+\[ \mathit{fee} = f_{\mathit{flat}} + f_{\mathit{byte}} \cdot |M|. \]
+Fees accumulate for the administrator and are withdrawable without touching escrowed offers or credited payouts.
+
+\subsection{On-chain anti-spam rules}
+To reduce spam:
+\begin{itemize}
+\item listings must meet a minimum price,
+\item offers have bounded durations (default 7 days),
+\item offers escrow exact asking price.
+\end{itemize}
+
+\subsection{Reference implementation v1.1}\label{sec:impl11}
+The v1.1 contract reports \code{VERSION()} = ``1.1.0'' (v1.0 has no such getter). It compiles with solc 0.8.26 (optimizer, 200 runs, EVM version Paris) to 23{,}234 bytes of runtime code, within the EIP-170 limit. A Python test suite (web3 and eth-tester) covers each change in this version. The browser client detects the contract version and works with both the v1.0 deployment and v1.1. Tokens minted on the v1.0 contract remain there; owners who want them under v1.1 can follow Pattern A (Section~\ref{sec:survive}).
+
+\section{Independent Security Review (November 2026)}\label{sec:review}
+Sherlock reviewed CIPNFT and GL1F between 16 and 26 November 2026. Table~\ref{tab:review} lists the CIPNFT findings addressed in version~1.1 and their disposition. Issue numbers refer to Sherlock's review; Sherlock's final report is forthcoming.
+
+\begin{table*}[t]
+\centering\small
+\caption{CIPNFT findings from the November 2026 review and their disposition in version 1.1.}
+\label{tab:review}
+\begin{tabularx}{\textwidth}{@{}l X X@{}}
+\toprule
+Issue & Finding & Version 1.1 \\
+\midrule
+\#10 & Finalization was not bound to the delivery and token data the buyer verified. & Fixed: delivery hash and sale nonce (Section~\ref{sec:binding}). \\
+\#11 & A buyer can decrypt a delivery and reclaim the full escrow. & By design (N4, Section~\ref{sec:withdraw}). Buyers and sellers must now accept the current Terms; withdrawals after delivery are recorded on-chain. \\
+\#12 & A delivery revived when the token returned to the original seller. & Fixed: sale nonce (Section~\ref{sec:binding}). \\
+\#13 & Refunds pushed to a fixed recipient could permanently lock a contract buyer's escrow. & Fixed: credited payouts with \code{withdrawPayments} (Section~\ref{sec:payouts}). \\
+\#25 & Dead code, misleading interface notes and inaccurate comments. & Fixed: unused declarations removed, transfer error renamed \code{TRANSFERS\_DISABLED}, documentation corrected (Section~\ref{sec:transfers}). \\
+--- & Native coin sent directly to the contract could not be recovered. & Fixed: no \code{receive} function; plain transfers revert (Section~\ref{sec:impl11}). \\
+\bottomrule
+\end{tabularx}
+\end{table*}
+
+\section{Conclusion}
+\textbf{Operational status.} The system is deployed exclusively on GenesisL1 because GenesisL1 is an EVM Layer-1 capable blockchain suitable for running on-chain encrypted-capsule escrow logic at the protocol layer. CIPNFT provides a concrete, implementable design for confidential scientific and IP artifacts on public ledgers: ciphertext is durable and immutable on-chain; decryptability is transferable via key envelopes; and buyer-safe exchange is enforced by a deliver/finalize deal flow bound to the delivery the buyer verified, with the seller's side of the exchange resting on accepted terms and a permanent on-chain record. By including a post-quantum envelope option and by framing the token as a portable cryptographic capsule, CIPNFT can support long-term confidentiality and can plausibly outlive any single ledger by migration or re-instantiation.
+
+\section*{Revision History}
+\textbf{Version 1.0} (February 2026): first edition.
+
+\noindent\textbf{Version 1.1} (November 2026): delivery hash and sale nonce bind finalization to the verified delivery (Section~\ref{sec:binding}); withdrawal after delivery stated as a design boundary with an on-chain record (N4, Section~\ref{sec:withdraw}); Terms required from buyers and sellers (Sections~\ref{sec:offer}, \ref{sec:deliver}, 15.2); credited payouts (Section~\ref{sec:payouts}); ERC-721 surface clarified (Section~\ref{sec:transfers}); plain transfers rejected; security review (Section~\ref{sec:review}); planned seller-safe release mode (Section~\ref{sec:sellersafe}); Problem Statement, goal G4, P4, Sections 14.3 and 14.6 and the Conclusion revised accordingly; assignment arrows restored in Listing~1.
+
+\section*{Disclaimer and Security Limitations}
+\textbf{Informational only; no advice.} This whitepaper is provided solely for informational, technical, and research purposes. Nothing herein constitutes legal, financial, investment, tax, regulatory, or security advice. You should obtain independent professional advice before acting on any information in this document.
+
+\textbf{Experimental; ``AS IS''; no warranties.} The protocol, reference implementation(s), smart contracts, and any accompanying materials are experimental and provided ``AS IS'' and ``AS AVAILABLE.'' To the maximum extent permitted by applicable law, the authors and contributors disclaim all warranties of any kind, express or implied, including but not limited to merchantability, fitness for a particular purpose, non-infringement, title, accuracy, and security. No representation is made that the system is error-free, secure, or suitable for any use case.
+
+\textbf{High-risk; use at your own risk.} Use may result in irreversible outcomes, including loss of funds or assets, permanent disclosure of confidential information, inability to decrypt data, transaction failures, or denial of service.
+
+\textbf{Security limitations (non-exhaustive):}
+\begin{enumerate}
+\item \textbf{No revocation / no DRM:} once plaintext is disclosed to any party, it can be copied and redistributed; cryptography cannot prevent this.
+\item \textbf{Endpoint compromise:} confidentiality depends on client devices, browsers, wallets, and dependencies; compromise may reveal keys and plaintext.
+\item \textbf{Blockchain and infrastructure risk:} reorgs, forks, halts, censorship, fee spikes, or RPC failures can impair operation and availability.
+\item \textbf{Smart contract and economic risk:} vulnerabilities, MEV/front-running, griefing/spam, or escrow edge cases may exist.
+\item \textbf{``Erasure'' is limited:} on-chain ``erase'' cannot remove historical chain data, archives, indexers, backups, or third-party caches.
+\item \textbf{Cryptography may fail over time:} implementation flaws, new attacks, or quantum advances may weaken or break assumptions (including post-quantum schemes).
+\item \textbf{Off-chain enforcement:} a buyer's obligation to pay after a correct delivery is not enforced by the contract; it depends on the accepted terms and on the jurisdiction in which they are enforced.
+\end{enumerate}
+
+\textbf{Limitation of liability.} To the maximum extent permitted by law, in no event shall the authors or contributors be liable for any direct or indirect losses or damages (including loss of data, confidentiality, profits, or business opportunities) arising from use of, inability to use, or reliance on these materials, under any legal theory, even if advised of the possibility. Where limitations are restricted by applicable law, liability is limited to the minimum extent permitted.
+
+\textbf{No offer / no endorsement.} This document is not an offer, solicitation, or recommendation regarding any asset, token, or investment.
+
+\section*{Acknowledgments}
+This whitepaper synthesizes established cryptographic primitives and emerging DeSci insights. We thank the Sherlock security researchers for their review. Any errors remain the responsibility of the authors.
+
+\begin{thebibliography}{99}\small
+\setlength{\itemsep}{1pt}
+\bibitem{nakamoto} S.~Nakamoto. Bitcoin: A Peer-to-Peer Electronic Cash System, 2008.
+\bibitem{eip721} W.~Entriken, D.~Shirley, J.~Evans, N.~Sachs. EIP-721: Non-Fungible Token Standard, Ethereum Improvement Proposals, 2018. \url{https://eips.ethereum.org/EIPS/eip-721}.
+\bibitem{eip1193} Ethereum community. EIP-1193: Ethereum Provider JavaScript API, 2019. \url{https://eips.ethereum.org/EIPS/eip-1193}.
+\bibitem{eip6963} EIP authors. EIP-6963: Multi Injected Provider Discovery, 2023. \url{https://eips.ethereum.org/EIPS/eip-6963}.
+\bibitem{rfc7748} A.~Langley, M.~Hamburg, S.~Turner. RFC 7748: Elliptic Curves for Security, IETF, 2016. \url{https://datatracker.ietf.org/doc/html/rfc7748}.
+\bibitem{rfc8439} Y.~Nir, A.~Langley. RFC 8439: ChaCha20 and Poly1305 for IETF Protocols, IETF, 2018. \url{https://www.rfc-editor.org/rfc/rfc8439.html}.
+\bibitem{xchacha} CFRG. draft-irtf-cfrg-xchacha: XChaCha: Extending the ChaCha20 Nonce, IETF Datatracker, Internet-Draft. \url{https://datatracker.ietf.org/doc/html/draft-irtf-cfrg-xchacha-03}.
+\bibitem{sealed} Frank Denis et al. Libsodium Documentation: Sealed Boxes. \url{https://libsodium.gitbook.io/doc/public-key_cryptography/sealed_boxes}.
+\bibitem{fips202} National Institute of Standards and Technology. FIPS 202: SHA-3 Standard: Permutation-Based Hash and Extendable-Output Functions, 2015.
+\bibitem{fips203} NIST. FIPS 203: Module-Lattice-Based Key-Encapsulation Mechanism Standard (ML-KEM), 2024. \url{https://csrc.nist.gov/pubs/fips/203/final}.
+\bibitem{fips204} NIST. FIPS 204: Module-Lattice-Based Digital Signature Standard (ML-DSA), 2024. \url{https://csrc.nist.gov/pubs/fips/204/final}.
+\bibitem{fips205} NIST. FIPS 205: Stateless Hash-Based Digital Signature Standard (SLH-DSA), 2024. \url{https://csrc.nist.gov/pubs/fips/205/final}.
+\bibitem{kyber} J.~Bos, L.~Ducas, E.~Kiltz, T.~Lepoint, V.~Lyubashevsky, J.~Schanck, P.~Schwabe, G.~Seiler, D.~Stehl\'e. CRYSTALS--Kyber: A CCA-Secure Module-Lattice-Based KEM, 2018.
+\bibitem{dilithium} V.~Lyubashevsky, L.~Ducas, T.~Prest et al. CRYSTALS--Dilithium: Digital Signatures from Module Lattices, 2018.
+\bibitem{sphincs} D.~Bernstein, A.~H\"ulsing, S.~K\"olbl, et al. SPHINCS+: Submission to the NIST Post-Quantum Cryptography Project, 2019.
+\bibitem{shor} P.~W.~Shor. Algorithms for quantum computation: discrete logarithms and factoring. In Proceedings 35th Annual Symposium on Foundations of Computer Science, 1994.
+\bibitem{grover} L.~K.~Grover. A fast quantum mechanical algorithm for database search. In Proceedings of the 28th Annual ACM Symposium on Theory of Computing, 1996.
+\bibitem{blake2} J.-P.~Aumasson, S.~Neves, Z.~Wilcox-O'Hearn, C.~Winnerlein. BLAKE2: simpler, smaller, fast as MD5, 2013.
+\bibitem{desci1} F.~D\'iaz et al. Exploring the decentralized science ecosystem: insights on organizational structures, technology foundations, and funding mechanisms. Frontiers in Blockchain, 2025.
+\bibitem{desci2} A.~Authors. Decentralized science (DeSci): definition, shared values, and guiding principles. 2024.
+\bibitem{hidden} A.~Authors. Hidden Risks: The Centralization of NFT Metadata and Its Impact on Sustainability. arXiv:2408.13281, 2024.
+\bibitem{patent} H.~Li et al. Patent data access control and protection using blockchain technology. Scientific Reports, 2022.
+\bibitem{peters} A.~Peters. Blockchain-Based Intellectual Property Tokenization and Distributed Innovation Governance. 2025.
+\bibitem{hickey} G.~M.~Hickey et al. Web3 and the future of applied ecosystem governance. Advances in Ecological Research, 2023.
+\bibitem{sherlock} Sherlock. Security review of CIPNFT and GL1F (GenesisL1), 16--26 November 2026. Report forthcoming.
+\end{thebibliography}
+
+\end{document}
