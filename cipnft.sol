@@ -312,11 +312,13 @@ mapping(uint256 => mapping(address => Delivery)) private _deliveries;
 
     event ListingUpdated(uint256 indexed tokenId, bool open, uint256 priceWei);
 
-    event OfferCreated(uint256 indexed tokenId, address indexed buyer, uint256 amountWei, uint64 expiry, bytes32 buyerKeyRef);
+    event OfferCreated(uint256 indexed tokenId, address indexed buyer, uint256 amountWei, uint64 expiry, bytes32 buyerKeyRef, uint32 tosVersion);
     event OfferCancelled(uint256 indexed tokenId, address indexed buyer);
+    // The buyer took back its escrow after a delivery it could decrypt had been posted to it.
+    event OfferWithdrawnAfterDelivery(uint256 indexed tokenId, address indexed buyer, address indexed seller, uint256 amountWei, bytes32 deliveryHash);
     event OfferAccepted(uint256 indexed tokenId, address indexed buyer, uint256 amountWei);
 
-event OfferDelivered(uint256 indexed tokenId, address indexed buyer, address indexed seller, uint256 amountWei, bytes32 deliveryHash);
+event OfferDelivered(uint256 indexed tokenId, address indexed buyer, address indexed seller, uint256 amountWei, bytes32 deliveryHash, uint32 tosVersion);
 event OfferDeliveryRevoked(uint256 indexed tokenId, address indexed buyer, address indexed seller);
 event OfferFinalized(uint256 indexed tokenId, address indexed buyer, address indexed seller, uint256 amountWei, bytes32 deliveryHash);
 
@@ -747,6 +749,8 @@ function setViewWrap(uint256 tokenId, bytes calldata viewWrap) external {
     // ---------- Offers (buyer) ----------
     function createOffer(uint256 tokenId, uint64 expiry) external payable nonReentrant {
         if (!(_exists(tokenId))) revert NOT_MINTED();
+        // the buyer is bound by the current Terms for this purchase, as the seller is for delivery
+        if (!tosAccepted[msg.sender][tosVersionCurrent]) revert TOS_NOT_ACCEPTED();
 
         Listing storage l = listings[tokenId];
         if (!(l.open)) revert NOT_LISTED();
@@ -785,42 +789,44 @@ function setViewWrap(uint256 tokenId, bytes calldata viewWrap) external {
 
         _indexOffer(tokenId, msg.sender);
 
-        emit OfferCreated(tokenId, msg.sender, msg.value, expiry, keyRef);
+        emit OfferCreated(tokenId, msg.sender, msg.value, expiry, keyRef, uint32(tosVersionCurrent));
     }
 
+    /**
+     * Withdraw the caller's offer and get the escrow back.
+     *
+     * By design this is possible until finalizeOffer, including after a delivery: the contract cannot
+     * tell a faulty delivery from a correct one, so the buyer keeps the right to reject it. A buyer who
+     * withdraws after a correct delivery has the decryption key without having paid; that is a matter
+     * for the Terms both parties accepted, not something the contract can enforce. The withdrawal is
+     * recorded with OfferWithdrawnAfterDelivery (seller, amount, deliveryHash) as evidence.
+     */
     function cancelOffer(uint256 tokenId) external nonReentrant {
-        Offer storage o = _offers[tokenId][msg.sender];
-        uint256 amount = o.amountWei;
-        if (!(o.expiry != 0)) revert NO_OFFER();
-
-        _deindexOffer(tokenId, msg.sender);
-
-        delete _offers[tokenId][msg.sender];
-
-        // If seller already delivered, clear delivery to avoid orphaned data
-        Delivery storage d = _deliveries[tokenId][msg.sender];
-        if (d.deliveredAt != 0) {
-            delete _deliveries[tokenId][msg.sender];
-        }
-
-        emit OfferCancelled(tokenId, msg.sender);
-
-        _pay(msg.sender, amount);
+        _withdrawOffer(tokenId, msg.sender);
     }
 
+    /// Return the escrow of an expired offer to its buyer (callable by anyone).
     function refundExpiredOffer(uint256 tokenId, address buyer) external nonReentrant {
+        Offer storage o = _offers[tokenId][buyer];
+        if (!(o.expiry != 0)) revert NO_OFFER();
+        if (!(block.timestamp > uint256(o.expiry))) revert NOT_EXPIRED();
+        _withdrawOffer(tokenId, buyer);
+    }
+
+    function _withdrawOffer(uint256 tokenId, address buyer) private {
         Offer storage o = _offers[tokenId][buyer];
         uint256 amount = o.amountWei;
         if (!(o.expiry != 0)) revert NO_OFFER();
-        if (!(block.timestamp > uint256(o.expiry))) revert NOT_EXPIRED();
 
         _deindexOffer(tokenId, buyer);
 
         delete _offers[tokenId][buyer];
 
-        // If seller already delivered, clear delivery to avoid orphaned data
+        // A delivery made to this offer is cleared; if one existed, record that the buyer withdrew
+        // after receiving it.
         Delivery storage d = _deliveries[tokenId][buyer];
         if (d.deliveredAt != 0) {
+            emit OfferWithdrawnAfterDelivery(tokenId, buyer, d.seller, amount, d.deliveryHash);
             delete _deliveries[tokenId][buyer];
         }
 
@@ -856,6 +862,8 @@ function deliverOffer(
 ) external nonReentrant {
     if (!(ownerOf(tokenId) == msg.sender)) revert NOT_OWNER();
     if (_erase[tokenId].active) revert ERASE_IN_PROGRESS();
+    // the seller is bound by the current Terms for this delivery, as the buyer is for its offer
+    if (!tosAccepted[msg.sender][tosVersionCurrent]) revert TOS_NOT_ACCEPTED();
 
     Offer storage o = _offers[tokenId][buyer];
     uint256 amount = o.amountWei;
@@ -896,7 +904,7 @@ function deliverOffer(
     d.ownerEncDEK = newOwnerEncDEK;
     d.viewWrap = newViewWrap;
 
-    emit OfferDelivered(tokenId, buyer, msg.sender, amount, h);
+    emit OfferDelivered(tokenId, buyer, msg.sender, amount, h, uint32(tosVersionCurrent));
 }
 
 /**
