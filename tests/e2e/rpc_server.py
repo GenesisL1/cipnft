@@ -41,8 +41,17 @@ addresses = {"v10": deploy(v10_path) if v10_path != "-" else None, "v11": deploy
              "chainId": w3.eth.chain_id, "accounts": w3.eth.accounts[:10]}
 json.dump(addresses, open(out_path, "w"))
 
+def _increase_time(params):
+    """evm_increaseTime: move the chain clock forward by params[0] seconds and mine a block."""
+    secs = int(params[0], 16) if isinstance(params[0], str) else int(params[0])
+    t = tester.get_block_by_number("latest")["timestamp"] + secs
+    tester.time_travel(t)
+    return hex(t)
+
+
 EXTRA = {
     "eth_maxPriorityFeePerGas": lambda params: hex(1_000_000_000),
+    "evm_increaseTime": _increase_time,
 }
 
 
@@ -55,7 +64,10 @@ def to_wire(v):
     if isinstance(v, (bytes, bytearray, HexBytes)):
         return "0x" + bytes(v).hex()
     if isinstance(v, Mapping):
-        return {k: to_wire(x) for k, x in dict(v).items()}
+        out = {k: to_wire(x) for k, x in dict(v).items()}
+        if "to" in out and out["to"] in ("", "0x"):
+            out["to"] = None   # contract creation: nodes report "to" as null
+        return out
     if isinstance(v, (list, tuple)):
         return [to_wire(x) for x in v]
     return v

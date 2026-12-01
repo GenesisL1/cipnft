@@ -9,6 +9,8 @@ the page shows and what ends up on-chain.
 | `scenario_v11` | Classic sale on v1.1; a view key opening a capsule in another browser; hostile titles and contents rendered as text; a delivery replaced after the buyer checked it is not paid for; cancelling after a delivery (Terms warning, on-chain record); account switch; wallet menu by keyboard; Disconnect that survives a reload; wrong network and switching back |
 | `scenario_pqc` | Post-quantum (ML-KEM-768) sale; dialog focus and Escape with stacked dialogs |
 | `scenario_v10` | A sale on the v1.0 contract through the new interface |
+| `scenario_switch` | With v1.0 listed as an earlier contract: the network dialog switches to it, the notice and footer show it, a capsule bought there opens with a key re-created from the same signature, and `?contract=` links select only listed contracts |
+| `scenario_admin` | The contract administration page: loads the Terms from v1.0 and checks their hash, copies its fees and offer rules, deploys v1.1 and checks the code on the chain against the release artifact, downloads the deployment record, refunds an expired v1.0 offer, withdraws v1.0's fees and publishes a new Terms version |
 | `scenario_old_client` | A capsule and key made by the v1.0 client open in the new one, and the new client derives the same key |
 | `scenario_phone` | The whole Classic sale on a 390 px screen; every view checked for content wider than the screen |
 

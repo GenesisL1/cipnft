@@ -3,7 +3,9 @@
 Scenarios: a Classic sale and a post-quantum sale on v1.1, a sale on the v1.0 contract,
 view keys, a delivery replaced after the buyer checked it, cancelling after a delivery,
 hostile titles and content, account and chain switching, Disconnect, keyboard use of dialogs
-and menus, a capsule and key made by the v1.0 client, and the whole sale on a phone screen.
+and menus, switching to an earlier contract, the contract administration page (deploy,
+wind down, Terms), a capsule and key made by the v1.0 client, and the whole sale on a phone
+screen.
 
     pip install -r tests/e2e/requirements.txt && python3 -m playwright install chromium
     python3 tests/e2e/run_e2e.py [scenario ...]
@@ -436,6 +438,95 @@ def scenario_switch(b, env):
         a.close()
 
 
+def scenario_admin(b, env):
+    print("Contract administration page: deploy v1.1, refund expired offers, withdraw fees, publish Terms", flush=True)
+    from eth_utils import keccak
+    w3 = Web3(Web3.HTTPProvider(env.rpc_url))
+    v10 = w3.eth.contract(address=env.info["v10"], abi=ART["v10"]["abi"])
+    admin, seller, buyer = env.accounts[0], env.accounts[2], env.accounts[3]
+    tx = lambda fn, sender, value=0: w3.eth.wait_for_transaction_receipt(fn.transact({"from": sender, "value": value, "gas": 3_000_000}))
+    # A capsule on v1.0 with a fee, and an offer on it that expires.
+    tx(v10.functions.setFees(0, ETH), admin)
+    tx(v10.functions.acceptTos(v10.functions.tosVersionCurrent().call()), seller)
+    tx(v10.functions.setEncryptionPublicKey(b"\x11" * 32), seller)
+    tx(v10.functions.mint("Wind down sample", b"\x22" * 64, b"\x33" * 80, keccak(b"dek"), b"", 0), seller, ETH)
+    tid = v10.functions.ownedTokenAt(seller, v10.functions.ownedCount(seller).call() - 1).call()
+    tx(v10.functions.setListing(tid, True, ETH), seller)
+    tx(v10.functions.setEncryptionPublicKey(b"\x44" * 32), buyer)
+    now = w3.eth.get_block("latest")["timestamp"]
+    tx(v10.functions.createOffer(tid, now + 3600), buyer, ETH)
+    w3.provider.make_request("evm_increaseTime", [hex(2 * 3600)])
+    fees_before = v10.functions.accumulatedFees().call()
+    check(fees_before >= ETH, "setup: v1.0 holds collected fees")
+    buyer_before = w3.eth.get_balance(buyer)
+
+    ctx = b.new_context(viewport={"width": 1360, "height": 900}, accept_downloads=True)
+    cfg = env.config_js("v10")
+    ctx.route("**/config.js", lambda r: r.fulfill(status=200, content_type="application/javascript", body=cfg))
+    ctx.add_init_script(env.shim(current=0))
+    ctx.set_default_timeout(60000)
+    p = ctx.new_page()
+    errors = []
+    p.on("pageerror", lambda e: errors.append(str(e)))
+    try:
+        p.goto(f"{env.base}/deploy/contract/admin.html")
+        p.locator("#artifact-facts dd").first.wait_for()
+        check("1.1.0" in p.locator("#artifact-facts").inner_text(), "admin page loads the v1.1 artifact and checks its hash")
+        p.get_by_role("button", name="Connect wallet").click()
+        p.locator("#wallet-status").filter(has_text=admin).wait_for()
+        p.get_by_role("button", name="Load current Terms").click()
+        p.locator("#terms-info").filter(has_text="keccak256").wait_for()
+        terms = p.locator("#terms").input_value()
+        check(terms.startswith("CIPNFT TERMS OF SERVICE"), "Terms loaded from the v1.0 contract and checked against their hash")
+        p.get_by_role("button", name="Copy fees and offer rules from the contract above").click()
+        p.wait_for_function("document.querySelector('#flat-fee').value === '1.0'")
+        check(p.locator("#max-days").input_value() == "7", "fees and offer rules copied from v1.0")
+        check(p.locator("#deploy").is_disabled(), "Deploy stays disabled until the review box is ticked")
+        p.locator("#reviewed").check()
+        p.get_by_role("button", name="Deploy contract").click()
+        p.locator("#deploy-log li").filter(has_text="Done.").wait_for(timeout=120000)
+        log = p.locator("#deploy-log").inner_text()
+        check("Deployed code matches the artifact" in log and "Mismatch" not in log, "deployment checked against the artifact and read back")
+        snippet = p.locator("#config-snippet").inner_text()
+        addr = re.search(r'CONTRACT_ADDRESS: "(0x[0-9a-fA-F]{40})"', snippet).group(1)
+        check(env.info["v10"] in snippet and "PREVIOUS_CONTRACTS" in snippet, "config snippet lists the new contract and keeps v1.0 as an earlier one")
+        art = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "deploy", "contract", "CryptonftEncryptedListingNFT.json")))
+        new = w3.eth.contract(address=addr, abi=art["abi"])
+        check("0x" + w3.eth.get_code(addr).hex().removeprefix("0x") == art["deployedBytecode"], "chain: deployed code equals the release artifact")
+        check(new.functions.VERSION().call() == "1.1.0" and new.functions.admin().call() == admin, "chain: VERSION 1.1.0, admin is the deploying wallet")
+        check(new.functions.flatMintFeeWei().call() == ETH and new.functions.tosHash(1).call() == keccak(terms.encode()), "chain: fees and Terms as entered")
+        with p.expect_download() as dl:
+            p.get_by_role("button", name="Download deployment record").click()
+        rec = json.load(open(dl.value.path()))
+        check(rec["address"] == addr and rec["terms"]["keccak256"] == "0x" + keccak(terms.encode()).hex(), "deployment record downloaded")
+
+        p.get_by_role("button", name="Scan contract").click()
+        p.locator("#wind-offers table").wait_for()
+        check("Expired: refundable" in p.locator("#wind-offers").inner_text(), "wind-down lists the expired v1.0 offer")
+        p.get_by_role("button", name="Refund expired offers").click()
+        p.locator("#wind-offers").filter(has_text="No open offers").wait_for(timeout=120000)
+        check(w3.eth.get_balance(buyer) == buyer_before + ETH, "chain: the buyer got the escrow back")
+        p.locator("#fees-to").fill(env.accounts[4])
+        before4 = w3.eth.get_balance(env.accounts[4])
+        p.get_by_role("button", name="Withdraw fees").click()
+        p.locator("#wind-log li").filter(has_text="Withdraw").filter(has_text="confirmed").wait_for(timeout=120000)
+        check(v10.functions.accumulatedFees().call() == 0 and w3.eth.get_balance(env.accounts[4]) == before4 + fees_before, "chain: fees withdrawn to the chosen address")
+
+        p.locator("#tos-address").fill(addr)
+        p.locator("#tos-text").fill("CIPNFT TERMS OF SERVICE, version 2 for testing.")
+        p.get_by_role("button", name="Publish Terms version").click()
+        p.locator("#tos-log li").filter(has_text="current Terms version is now 2").wait_for(timeout=120000)
+        check(new.functions.tosVersionCurrent().call() == 2, "chain: new Terms version published")
+        p.screenshot(path=os.path.join(SHOTS, "admin_page.png"), full_page=True)
+        check(not errors, f"admin page: no uncaught errors ({errors[:2]})")
+    except Exception:
+        try: p.screenshot(path=os.path.join(SHOTS, "FAIL_admin.png"), full_page=True)
+        except Exception: pass
+        raise
+    finally:
+        ctx.close()
+
+
 def scenario_old_client(b, env):
     print("Compatibility: capsule and key made by the previous client", flush=True)
     a = Actor(b, env, "v11", 8, "old-client", SHOTS)
@@ -530,7 +621,8 @@ def scenario_phone(b, env):
 
 
 
-SCENARIOS = [scenario_v11, scenario_pqc, scenario_v10, scenario_switch, scenario_old_client, scenario_phone]
+
+SCENARIOS = [scenario_v11, scenario_pqc, scenario_v10, scenario_switch, scenario_admin, scenario_old_client, scenario_phone]
 
 
 def main():
@@ -552,7 +644,7 @@ def main():
             for sc in SCENARIOS:
                 if wanted and sc.__name__ not in wanted:
                     continue
-                if sc in (scenario_v10, scenario_switch) and not v10 or sc is scenario_old_client and not HAVE_OLD:
+                if sc in (scenario_v10, scenario_switch, scenario_admin) and not v10 or sc is scenario_old_client and not HAVE_OLD:
                     skipped.append(sc.__name__)
                     continue
                 try:
