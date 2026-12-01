@@ -174,6 +174,10 @@ contract CryptonftEncryptedListingNFT is ERC165, IERC721Metadata {
     // credited here instead, and the recipient withdraws it to any address it chooses.
     mapping(address => uint256) public pendingPayments;
 
+    // Gas forwarded with a direct payout: enough for a contract wallet to record the payment
+    // (a few storage reads and writes), too little for a recipient to grief the caller.
+    uint256 public constant PAYOUT_GAS = 100_000;
+
     // ---------- Offer anti-spam controls ----------
     // Maximum offer expiry duration from creation time (seconds). Default: 7 days.
     uint64 public maxOfferDurationSec;
@@ -1034,9 +1038,17 @@ function finalizeOffer(uint256 tokenId, bytes32 expectedDeliveryHash) external n
 
     /// Send `amount` to `to`. If the transfer fails, credit it to pendingPayments[to] instead,
     /// so no refund or payout can be blocked by the recipient.
+    ///
+    /// The recipient gets at most PAYOUT_GAS and its return data is not copied: a recipient that
+    /// burns gas or returns a huge blob cannot make the caller's transaction run out of gas (for
+    /// example a seller contract making its own sale impossible to finalize). A recipient whose
+    /// receive function needs more gas is credited and withdraws with withdrawPayments.
     function _pay(address to, uint256 amount) internal {
         if (amount == 0) return;
-        (bool ok, ) = payable(to).call{ value: amount }("");
+        bool ok;
+        assembly {
+            ok := call(PAYOUT_GAS, to, amount, 0, 0, 0, 0)
+        }
         if (!ok) {
             pendingPayments[to] += amount;
             emit PaymentDeferred(to, amount);

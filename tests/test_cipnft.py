@@ -9,11 +9,11 @@ Run from the repository root:
     pip install -r tests/requirements.txt
     python -m unittest discover -s tests -v
 
-The suite compiles cipnft.sol and tests/helpers/NoReceiveBuyer.sol with py-solc-x
+The suite compiles cipnft.sol and the helper contracts in tests/helpers with py-solc-x
 (solc 0.8.26, optimizer 200 runs, evmVersion paris; solc is downloaded on first run).
 To use a prebuilt artifact instead, set CIPNFT_ARTIFACT to a JSON file of the form
-{"ContractName": {"abi": [...], "bin": "..."}} holding CryptonftEncryptedListingNFT
-and NoReceiveBuyer.
+{"ContractName": {"abi": [...], "bin": "..."}} holding CryptonftEncryptedListingNFT,
+NoReceiveBuyer and Puppet.
 """
 import ast
 import json
@@ -28,7 +28,7 @@ from web3.logs import DISCARD
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CONTRACT_SOURCE = os.path.join(ROOT, "cipnft.sol")
-HELPER_SOURCE = os.path.join(ROOT, "tests", "helpers", "NoReceiveBuyer.sol")
+HELPER_SOURCES = [os.path.join(ROOT, "tests", "helpers", name) for name in ("NoReceiveBuyer.sol", "Puppet.sol")]
 SOLC_VERSION = "0.8.26"
 
 ETH = 10**18
@@ -49,7 +49,7 @@ def _load_artifacts():
     if SOLC_VERSION not in [str(v) for v in solcx.get_installed_solc_versions()]:
         solcx.install_solc(SOLC_VERSION)
     out = solcx.compile_files(
-        [CONTRACT_SOURCE, HELPER_SOURCE],
+        [CONTRACT_SOURCE, *HELPER_SOURCES],
         output_values=["abi", "bin"],
         solc_version=SOLC_VERSION,
         optimize=True,
@@ -62,6 +62,7 @@ def _load_artifacts():
 ARTIFACTS = _load_artifacts()
 CIP = ARTIFACTS["CryptonftEncryptedListingNFT"]
 HELPER = ARTIFACTS["NoReceiveBuyer"]
+PUPPET = ARTIFACTS["Puppet"]
 
 ERROR_SELECTORS = {}
 for _item in CIP["abi"]:
@@ -106,8 +107,8 @@ class Chain:
         assert rc.status == 1, "deployment failed"
         return self.w3.eth.contract(address=rc.contractAddress, abi=art["abi"])
 
-    def send(self, fn, sender, value=0):
-        rc = self.w3.eth.wait_for_transaction_receipt(fn.transact({"from": sender, "value": value, "gas": 8_000_000}))
+    def send(self, fn, sender, value=0, gas=8_000_000):
+        rc = self.w3.eth.wait_for_transaction_receipt(fn.transact({"from": sender, "value": value, "gas": gas}))
         assert rc.status == 1, "transaction reverted"
         return rc
 
@@ -364,6 +365,66 @@ class TestIssue13Payouts(CipnftTestCase):
     def test_withdraw_guards(self):
         self.assertReverts(self.cip.functions.withdrawPayments(self.c.buyer), self.c.buyer, "NOTHING_TO_WITHDRAW")
         self.assertReverts(self.cip.functions.withdrawPayments(ZERO), self.c.buyer, "ZERO_ADDR")
+
+
+class TestPayoutsCannotBeGriefed(CipnftTestCase):
+    """#13, hardened: a payout recipient gets bounded gas and its return data is ignored, so a
+    seller contract that burns gas or returns a huge blob cannot make its own sale impossible to
+    finalize (and then have the buyer's forced withdrawal recorded as a withdrawal after delivery)."""
+
+    FINALIZE_GAS = 3_000_000  # what a wallet might send; ample for a normal finalize
+
+    def setUp(self):
+        super().setUp()
+        c = self.c
+        self.puppet = c.deploy(PUPPET, [], sender=c.stranger)
+        version = self.cip.functions.tosVersionCurrent().call()
+        for call in (
+            self.cip.functions.setEncryptionPublicKey(b"\x66" * 32),
+            self.cip.functions.acceptTos(version),
+            self.cip.functions.mint("Puppet capsule", os.urandom(200), b"\xaa" * 80, Web3.keccak(b"dek"), b"", CLASSIC),
+        ):
+            self.exec_as_seller(call)
+        self.tid = 1
+        self.exec_as_seller(self.cip.functions.setListing(self.tid, True, self.PRICE))
+        self.make_offer()
+        self.exec_as_seller(self.cip.functions.deliverOffer(self.tid, c.buyer, b"\xb1" * 80, b""))
+
+    def exec_as_seller(self, call):
+        data = call._encode_transaction_data()
+        return self.c.send(self.puppet.functions.exec(self.cip.address, data), self.c.stranger)
+
+    def finalize_with_misbehaving_seller(self, mode):
+        self.c.send(self.puppet.functions.setMode(mode), self.c.stranger)
+        h = self.verified_hash()
+        rc = self.c.send(self.cip.functions.finalizeOffer(self.tid, h), self.c.buyer, gas=self.FINALIZE_GAS)
+        self.assertEqual(self.cip.functions.ownerOf(self.tid).call(), self.c.buyer)
+        self.assertEqual(self.cip.functions.pendingPayments(self.puppet.address).call(), self.PRICE)
+        deferred = self.cip.events.PaymentDeferred().process_receipt(rc, errors=DISCARD)[0]["args"]
+        self.assertEqual((deferred["to"], deferred["amountWei"]), (self.puppet.address, self.PRICE))
+        return rc
+
+    def test_seller_returning_a_huge_blob_cannot_block_finalize(self):
+        self.finalize_with_misbehaving_seller(3)
+
+    def test_seller_burning_gas_costs_the_buyer_at_most_the_payout_gas(self):
+        rc = self.finalize_with_misbehaving_seller(2)
+        self.assertLess(rc.gasUsed, 400_000)
+
+    def test_rejecting_seller_is_credited(self):
+        self.finalize_with_misbehaving_seller(1)
+
+    def test_credited_seller_withdraws_elsewhere(self):
+        self.finalize_with_misbehaving_seller(3)
+        before = self.c.balance(self.c.admin)
+        self.exec_as_seller(self.cip.functions.withdrawPayments(self.c.admin))
+        self.assertEqual(self.c.balance(self.c.admin) - before, self.PRICE)
+
+    def test_accepting_contract_seller_is_paid_directly(self):
+        self.c.send(self.puppet.functions.setMode(0), self.c.stranger)
+        self.c.send(self.cip.functions.finalizeOffer(self.tid, self.verified_hash()), self.c.buyer)
+        self.assertEqual(self.c.balance(self.puppet.address), self.PRICE)
+        self.assertEqual(self.cip.functions.pendingPayments(self.puppet.address).call(), 0)
 
 
 class TestIssue11DesignAndEvidence(CipnftTestCase):
