@@ -1,28 +1,21 @@
-// CIPNFT front-end configuration
-//
-// IMPORTANT:
-// 1) Set CONTRACT_ADDRESS to your deployed contract.
-// 2) DEPLOYMENT_BLOCK is kept for compatibility, but this suite discovers listings/offers
-//    from on-chain state indexes (no event scanning required).
-//
-// This project is browser-only (no Node.js build). Edit this file directly.
+// CIPNFT site configuration. Edit this file directly (no build step).
 
 window.CIPNFT_CONFIG = {
-  // Deployed CryptonftEncryptedListingNFT contract
+  // The CryptonftEncryptedListingNFT contract. The site works with v1.0 and v1.1 deployments.
   CONTRACT_ADDRESS: "0x05e4F1929947bE93a853F2de155fc1d6137f8446",
 
-  // Optional. Kept for backwards-compatibility.
-  DEPLOYMENT_BLOCK: 0,
-
-  // Chain configuration (GenesisL1)
-  // The UI will warn when connected to a different chain.
+  // Network
+  CHAIN_NAME: "GenesisL1",
   EXPECTED_CHAIN_ID: 29,
+  NATIVE_SYMBOL: "L1",
 
-  // Native currency display symbol (UI only)
-  NATIVE_SYMBOL: "L1"
-  ,
+  // Public RPC for reads (HTTPS, must allow browser CORS). Also offered to wallets that do not
+  // know the network yet, unless WALLET_RPC_URL is set.
+  RPC_URL: "https://rpc.genesisl1.org",
 
-  // Read-only RPC used for public reads (marketplace, terms, token cards, indices).
-  // Must be HTTPS and must allow browser CORS. Default points to GenesisL1 RPC.
-  RPC_URL: "https://rpc.genesisl1.org"
+  // Block explorer, for transaction and address links. Leave empty to show no links.
+  EXPLORER_URL: "https://gl1x.com",
+
+  // Kept for older configurations; the site reads listings and offers from contract state.
+  DEPLOYMENT_BLOCK: 0
 };
