@@ -1,0 +1,518 @@
+"""Browser tests of the CIPNFT dApp: real Chrome against a local chain.
+
+Scenarios: a Classic sale and a post-quantum sale on v1.1, a sale on the v1.0 contract,
+view keys, a delivery replaced after the buyer checked it, cancelling after a delivery,
+hostile titles and content, account and chain switching, Disconnect, keyboard use of dialogs
+and menus, a capsule and key made by the v1.0 client, and the whole sale on a phone screen.
+
+    pip install -r tests/e2e/requirements.txt && python3 -m playwright install chromium
+    python3 tests/e2e/run_e2e.py [scenario ...]
+
+See tests/e2e/README.md for options (system Chrome, prebuilt artifacts, accessibility checks).
+"""
+import json
+import os
+import re
+import sys
+import time
+import traceback
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from harness import (  # noqa: E402
+    PASSED, Actor, Env, browser, build_artifacts, build_site, check, phone_view, workdir)
+from web3 import Web3  # noqa: E402
+
+ETH = 10**18
+SHOTS = os.environ.get("CIPNFT_E2E_OUT") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "out")
+ART = {}          # "v10" / "v11" -> artifact
+HAVE_OLD = False  # v1.0 client available under /old
+
+# ---------------------------------------------------------------------------------------------
+# Steps
+# ---------------------------------------------------------------------------------------------
+def setup_classic(a):
+    a.goto("mint.html#overview")
+    p = a.page
+    p.get_by_role("button", name="Create key").click()
+    d = a.dialog("Back up your key")
+    with p.expect_download() as dl:
+        d.get_by_role("button", name="Download backup").click()
+    backup = open(dl.value.path()).read()
+    check("SEED_HEX=0x" in backup and a.address in backup, f"{a.name}: Classic key backup file downloaded")
+    d.get_by_role("button", name="Done").click()
+    p.get_by_role("button", name="Register key").click()
+    a.dialog("Register your key").get_by_role("button", name="Register key").click()
+    a.toast("Classic key registered.")
+    check(p.locator(".step[data-done='true']").count() >= 3, f"{a.name}: overview shows key created and registered")
+    return re.search(r"SEED_HEX=(0x[0-9a-f]+)", backup).group(1)
+
+
+def setup_pqc(a, signed=False):
+    a.goto("mint.html#keys")
+    p = a.page
+    card = p.locator("section.panel").filter(has_text="Post-quantum key")
+    card.get_by_role("button", name="Create with wallet signature" if signed else "Generate key").click()
+    d = a.dialog("Back up your key")
+    with p.expect_download() as dl:
+        d.get_by_role("button", name="Download backup").click()
+    check("PQC_SEED_HEX=0x" in open(dl.value.path()).read(), f"{a.name}: post-quantum key backup downloaded")
+    d.get_by_role("button", name="Done").click()
+    card = p.locator("section.panel").filter(has_text="Post-quantum key")
+    card.get_by_role("button", name="Register on-chain").click()
+    a.dialog("Register your key").get_by_role("button", name="Register key").click()
+    a.toast("Post-quantum key registered.")
+    card = p.locator("section.panel").filter(has_text="Post-quantum key")
+    card.locator(".status").filter(has_text="Ready").wait_for()
+    check(True, f"{a.name}: post-quantum key ready")
+
+
+def accept_terms_overview(a):
+    a.goto("mint.html#overview")
+    a.page.get_by_role("button", name="Accept Terms").click()
+    a.page.locator(".step[data-done='true']").nth(3).wait_for()
+    check(True, f"{a.name}: Terms accepted from the overview")
+
+
+def seal(a, title, content, pqc=False, view_key=False, expect_terms_prompt=False):
+    a.goto("mint.html#seal")
+    p = a.page
+    p.fill("#seal-title", title)
+    p.fill("#seal-content", content)
+    if pqc:
+        p.locator("label.choice").filter(has_text="Post-quantum").click()
+    vk = None
+    if view_key:
+        p.check("#seal-vk")
+        vk = p.locator("input[aria-label='View key']").input_value()
+    p.locator("aside.summary").get_by_role("button", name="Seal and mint").click()
+    a.dialog("Seal this capsule?").get_by_role("button", name="Seal and mint").click()
+    if expect_terms_prompt:
+        a.dialog("Accept the Terms").get_by_role("button", name="Accept Terms").click()
+    done = p.locator(".callout").filter(has_text="is sealed")
+    done.wait_for(timeout=120000)
+    tid = int(re.search(r"Capsule #(\d+) is sealed", done.inner_text()).group(1))
+    check(tid > 0, f"{a.name}: sealed capsule #{tid} ({'post-quantum' if pqc else 'Classic'}{', view key' if view_key else ''})")
+    return tid, vk
+
+
+def list_for_sale(a, tid, price="2.5"):
+    a.goto("mint.html#capsules")
+    p = a.page
+    card = p.locator(f"article.capsule[data-token='{tid}']")
+    card.get_by_role("button", name="List for sale").click()
+    d = a.dialog(f"List capsule #{tid} for sale")
+    d.locator("#list-price").fill(price)
+    d.get_by_role("button", name="List for sale").click()
+    a.toast(f"Capsule #{tid} is listed")
+    check(True, f"{a.name}: listed capsule #{tid} at {price}")
+
+
+def make_offer(a, tid, expect_terms_prompt=True):
+    a.goto(f"marketplace.html#capsule-{tid}")
+    p = a.page
+    d = a.dialog(f"Capsule #{tid}")
+    d.get_by_role("button", name=re.compile(r"^Make offer for")).click()
+    if expect_terms_prompt:
+        a.dialog("Accept the Terms").get_by_role("button", name="Accept Terms").click()
+    a.toast(f"Offer made on capsule #{tid}")
+    p.keyboard.press("Escape")
+    check(True, f"{a.name}: offer made on capsule #{tid} from the marketplace")
+
+
+def deliver(a, tid, buyer_label="Deliver key", view_key_mode=None):
+    a.goto("mint.html#deals")
+    p = a.page
+    row = p.locator(".row").filter(has=p.locator(f"a[href='#open-{tid}']"))
+    row.get_by_role("button", name=buyer_label).click()
+    d = a.dialog(f"Deliver the key of capsule #{tid}")
+    if view_key_mode:
+        d.locator(f"input[name=deliver-vk][value={view_key_mode}]").check(force=True)
+    d.get_by_role("button", name="Deliver key").click()
+    a.toast(f"Key delivered for capsule #{tid}")
+    check(True, f"{a.name}: delivered the key of capsule #{tid}")
+
+
+def open_check(a, tid):
+    a.goto("mint.html#deals")
+    p = a.page
+    row = p.locator(".row").filter(has=p.locator(f"a[href='#open-{tid}']"))
+    row.get_by_role("button", name="Check and buy").click()
+    d = a.dialog(f"Check capsule #{tid}")
+    d.locator(".reveal-box pre").wait_for(timeout=120000)
+    return d
+
+
+def buy(a, tid, content, w3, seller, amount_wei):
+    d = open_check(a, tid)
+    shown = d.locator(".reveal-box pre").inner_text()
+    check(shown == content, f"{a.name}: the check shows the delivered contents before paying")
+    before = w3.eth.get_balance(seller)
+    d.get_by_role("button", name=re.compile(r"^Complete purchase for")).click()
+    a.toast(f"Capsule #{tid} is yours.")
+    check(w3.eth.get_balance(seller) - before == amount_wei, f"{a.name}: seller received the escrow for capsule #{tid}")
+
+
+def open_own(a, tid, content):
+    a.goto(f"mint.html#open-{tid}")
+    p = a.page
+    p.get_by_role("button", name="Open with your key").click()
+    pre = p.locator("article.capsule pre.capsule-plain")
+    pre.wait_for()
+    check(pre.inner_text() == content, f"{a.name}: opened capsule #{tid} with own key")
+
+
+def owner_of(w3, contract, tid):
+    return contract.functions.ownerOf(tid).call()
+
+
+
+# ---------------------------------------------------------------------------------------------
+# Scenarios
+# ---------------------------------------------------------------------------------------------
+def scenario_v11(b, env):
+    print("v1.1: Classic sale, view key, hostile content, replaced delivery, cancel after delivery", flush=True)
+    w3 = Web3(Web3.HTTPProvider(env.rpc_url))
+    cip = w3.eth.contract(address=env.info["v11"], abi=ART["v11"]["abi"])
+    seller = Actor(b, env, "v11", 1, "seller", SHOTS)
+    buyer = Actor(b, env, "v11", 2, "buyer", SHOTS)
+    stranger = Actor(b, env, "v11", 3, "stranger", SHOTS)
+    try:
+        setup_classic(seller)
+        accept_terms_overview(seller)
+        content = "Synthesis route, step 3: add 2.5 mL of reagent B at 4 °C.\nΔG = −12.3 kJ/mol; résumé ✓"
+        tid, vk = seal(seller, "Synthesis Route 7", content, view_key=True)
+        seller.shot("v11_sealed")
+        open_own(seller, tid, content)
+        seller.shot("v11_opened")
+
+        # view key in another browser profile, without owning the capsule
+        stranger.goto(f"mint.html#open-{tid}")
+        stranger.page.fill("#vk-in", vk)
+        stranger.page.get_by_role("button", name="Open with view key").click()
+        stranger.page.locator("pre.capsule-plain").wait_for()
+        check(stranger.page.locator("pre.capsule-plain").inner_text() == content, "stranger: opened the capsule with its view key")
+
+        list_for_sale(seller, tid, "2.5")
+        seller.shot("v11_capsules")
+        seller.goto("mint.html#keys")
+        seller.shot("v11_keys")
+        seller.goto("mint.html#overview")
+        seller.shot("v11_overview")
+        stranger.goto("index.html")
+        stranger.shot("v11_home")
+        stranger.goto("marketplace.html")
+        stranger.shot("v11_marketplace")
+        stranger.goto("terms.html")
+        stranger.shot("v11_terms")
+
+        setup_classic(buyer)
+        make_offer(buyer, tid, expect_terms_prompt=True)
+        deliver(seller, tid)
+        seller.shot("v11_deals_seller")
+        buyer.goto("mint.html#deals")
+        buyer.shot("v11_deals_buyer")
+        buy(buyer, tid, content, w3, seller.address, int(2.5 * ETH))
+        check(owner_of(w3, cip, tid) == buyer.address, "chain: the buyer owns the capsule after the purchase")
+        open_own(buyer, tid, content)
+
+        # hostile title and content must render as text
+        hostile_title = "<img src=x onerror=alert(1)>"
+        hostile = "<script>alert(2)</script><img src=x onerror=alert(3)>"
+        tid2, _ = seal(seller, hostile_title, hostile)
+        list_for_sale(seller, tid2, "1")
+        buyer.goto("marketplace.html")
+        title_el = buyer.page.locator(f"article.capsule[data-token='{tid2}'] .capsule-title")
+        check(title_el.inner_text() == hostile_title, "hostile title is shown as text in the marketplace")
+        open_own(seller, tid2, hostile)
+        check(buyer.page.locator("img[src='x']").count() == 0 and seller.page.locator("img[src='x']").count() == 0,
+              "no element was created from hostile title or content")
+
+        # the buyer pays only for the delivery it checked
+        make_offer(buyer, tid2, expect_terms_prompt=False)
+        deliver(seller, tid2)
+        d = open_check(buyer, tid2)
+        buyer.shot("v11_check_dialog")
+        deliver(seller, tid2, buyer_label="Replace delivery")      # seller swaps after the check
+        d.get_by_role("button", name=re.compile(r"^Complete purchase for")).click()
+        buyer.toast("The delivery changed after you checked it")
+        check(owner_of(w3, cip, tid2) == seller.address, "a delivery replaced after the check is not paid for")
+        buyer.page.keyboard.press("Escape")
+
+        # cancelling after a delivery warns about the Terms and is recorded
+        buyer.goto("mint.html#deals")
+        row = buyer.page.locator(".row").filter(has=buyer.page.locator(f"a[href='#open-{tid2}']"))
+        row.get_by_role("button", name="Cancel offer").click()
+        cd = buyer.dialog("Cancel this offer?")
+        check("remain bound by the Terms" in cd.inner_text(), "cancelling after a delivery shows the Terms warning")
+        cd.get_by_role("button", name="Cancel anyway").click()
+        buyer.toast("Offer cancelled")
+        logs = cip.events.OfferWithdrawnAfterDelivery().get_logs(from_block=0)
+        check(any(l["args"]["tokenId"] == tid2 for l in logs), "chain: the withdrawal after delivery was recorded")
+
+        # account switch: header and views follow the wallet
+        seller.goto("mint.html#capsules")
+        seller.page.evaluate("window.__wallet.setAccount(2)")
+        short = buyer.address[:6]
+        seller.page.locator(".wallet-btn .addr").filter(has_text=short).wait_for()
+        seller.page.locator(f"article.capsule[data-token='{tid}']").wait_for()
+        check(True, "account switch: header and capsule list follow the new account")
+        seller.page.evaluate("window.__wallet.setAccount(1)")
+        seller.page.locator(".wallet-btn .addr").filter(has_text=seller.address[:6]).wait_for()
+
+        # wallet menu by keyboard, and a Disconnect that survives a reload
+        p = seller.page
+        p.locator(".wallet-btn").click()
+        p.locator(".menu-pop").wait_for()
+        first = p.evaluate("document.activeElement.textContent")
+        p.keyboard.press("ArrowDown")
+        second = p.evaluate("document.activeElement.textContent")
+        check(first == "Copy address" and second == "Encryption keys", f"wallet menu: focus starts on the first item and arrow keys move it ({first} → {second})")
+        p.keyboard.press("Escape")
+        check(p.locator(".menu-pop").count() == 0 and p.evaluate("document.activeElement.classList.contains('wallet-btn')"),
+              "wallet menu: Escape closes it and returns focus to the wallet button")
+        p.locator(".wallet-btn").click()
+        p.get_by_role("menuitem", name="Disconnect").click()
+        p.locator(".wallet-btn .label-full").wait_for()
+        seller.goto("mint.html#capsules")
+        p.wait_for_timeout(500)
+        check(p.locator(".wallet-btn .addr").count() == 0 and p.locator(".wallet-btn .label-full").count() == 1,
+              "disconnect: the page stays disconnected after a reload")
+        p.evaluate("window.__wallet.setAccount(2)")
+        p.wait_for_timeout(400)
+        check(p.locator(".wallet-btn .addr").count() == 0, "disconnect: a wallet account switch does not reconnect the page")
+        p.evaluate("window.__wallet.setAccount(1)")
+        p.locator(".wallet-btn").click()
+        p.locator(".wallet-btn .addr").filter(has_text=seller.address[:6]).wait_for()
+        p.locator(f"article.capsule[data-token='{tid2}']").wait_for()
+        check(True, "connect again after disconnecting: the Vault reloads the account's capsules")
+
+        # wrong network: notice and switch back
+        seller.page.evaluate("window.__wallet.setChain('0x1')")
+        seller.page.locator(".notice-bar").filter(has_text="Your wallet is on chain 1").wait_for()
+        seller.page.get_by_role("button", name=re.compile(r"^Switch to ")).first.click()
+        seller.page.locator(".notice-bar").wait_for(state="detached")
+        check(True, "wrong network: notice shown, switching back clears it")
+
+        for a in (seller, buyer, stranger):
+            check(not a.native_dialogs, f"{a.name}: no native alert/confirm dialogs ({a.native_dialogs[:2]})")
+            check(not a.js_errors, f"{a.name}: no uncaught page errors ({a.js_errors[:2]})")
+    except Exception:
+        for a in (seller, buyer, stranger):
+            try: a.shot(f"FAIL_v11_{a.name}")
+            except Exception: pass
+        raise
+    finally:
+        for a in (seller, buyer, stranger):
+            a.close()
+
+
+def scenario_pqc(b, env):
+    print("v1.1: post-quantum sale", flush=True)
+    w3 = Web3(Web3.HTTPProvider(env.rpc_url))
+    cip = w3.eth.contract(address=env.info["v11"], abi=ART["v11"]["abi"])
+    seller = Actor(b, env, "v11", 4, "pqc-seller", SHOTS)
+    buyer = Actor(b, env, "v11", 5, "pqc-buyer", SHOTS)
+    try:
+        setup_pqc(seller, signed=False)
+        content = "Lattice-protected lab notes: sample 14 shows 3.2x binding at pH 6.8."
+        tid, _ = seal(seller, "Binding Assay Notes", content, pqc=True, expect_terms_prompt=True)
+        list_for_sale(seller, tid, "3")
+        setup_pqc(buyer, signed=True)
+        # dialogs: focus stays inside, and Escape closes only the topmost one
+        buyer.goto(f"marketplace.html#capsule-{tid}")
+        d = buyer.dialog(f"Capsule #{tid}")
+        d.get_by_role("button", name=re.compile(r"^Make offer for")).wait_for()
+        bp = buyer.page
+        check(bp.evaluate("document.activeElement.getAttribute('role') === 'dialog'"), "dialog: focus moves to the dialog when it opens")
+        for _ in range(12):
+            bp.keyboard.press("Tab")
+        check(bp.evaluate("!!document.activeElement.closest('[role=dialog]')"), "dialog: Tab keeps focus inside the dialog")
+        bp.keyboard.press("Shift+Tab")
+        check(bp.evaluate("!!document.activeElement.closest('[role=dialog]')"), "dialog: Shift+Tab keeps focus inside the dialog")
+        d.get_by_role("button", name=re.compile(r"^Make offer for")).click()
+        buyer.dialog("Accept the Terms")
+        bp.keyboard.press("Escape")
+        bp.wait_for_timeout(300)
+        check(bp.get_by_role("dialog").filter(has_text="Accept the Terms").count() == 0 and bp.get_by_role("dialog").filter(has_text=f"Capsule #{tid}").count() == 1,
+              "dialog: Escape closes only the Terms prompt, not the capsule dialog under it")
+        check(bp.locator(".toast").filter(has_text="Offer made").count() == 0, "declining the Terms prompt makes no offer")
+        bp.keyboard.press("Escape")
+        make_offer(buyer, tid, expect_terms_prompt=True)
+        deliver(seller, tid)
+        buy(buyer, tid, content, w3, seller.address, 3 * ETH)
+        check(owner_of(w3, cip, tid) == buyer.address, "chain: the post-quantum capsule changed hands")
+        open_own(buyer, tid, content)
+        for a in (seller, buyer):
+            check(not a.js_errors, f"{a.name}: no uncaught page errors ({a.js_errors[:2]})")
+    except Exception:
+        for a in (seller, buyer):
+            try: a.shot(f"FAIL_pqc_{a.name}")
+            except Exception: pass
+        raise
+    finally:
+        seller.close(); buyer.close()
+
+
+def scenario_v10(b, env):
+    print("v1.0 deployment: Classic sale through the legacy interface", flush=True)
+    w3 = Web3(Web3.HTTPProvider(env.rpc_url))
+    cip = w3.eth.contract(address=env.info["v10"], abi=ART["v10"]["abi"])
+    seller = Actor(b, env, "v10", 6, "v10-seller", SHOTS)
+    buyer = Actor(b, env, "v10", 7, "v10-buyer", SHOTS)
+    try:
+        setup_classic(seller)
+        content = "v1.0 capsule contents"
+        tid, _ = seal(seller, "Legacy Contract Capsule", content, expect_terms_prompt=True)
+        list_for_sale(seller, tid, "1.5")
+        setup_classic(buyer)
+        make_offer(buyer, tid, expect_terms_prompt=False)
+        deliver(seller, tid)
+        buy(buyer, tid, content, w3, seller.address, int(1.5 * ETH))
+        check(owner_of(w3, cip, tid) == buyer.address, "chain: v1.0 capsule changed hands")
+        open_own(buyer, tid, content)
+        for a in (seller, buyer):
+            check(not a.js_errors, f"{a.name}: no uncaught page errors ({a.js_errors[:2]})")
+    except Exception:
+        for a in (seller, buyer):
+            try: a.shot(f"FAIL_v10_{a.name}")
+            except Exception: pass
+        raise
+    finally:
+        seller.close(); buyer.close()
+
+
+def scenario_old_client(b, env):
+    print("Compatibility: capsule and key made by the previous client", flush=True)
+    a = Actor(b, env, "v11", 8, "old-client", SHOTS)
+    try:
+        a.page.goto(f"{env.base}/old/mint.html", wait_until="domcontentloaded")
+        a.page.wait_for_function("window.CIPNFT && typeof CIPNFT.mintEncrypted === 'function'")
+        res = a.page.evaluate("""async () => {
+            await CIPNFT.bootstrap();
+            await CIPNFT.connectWallet();
+            await CIPNFT.deriveKeyFromSignature();
+            await CIPNFT.registerPubKey();
+            await CIPNFT.acceptCurrentTos();
+            const r = await CIPNFT.mintEncrypted({ title: 'Old client capsule', plaintextUtf8: 'made by the previous client', encMode: 0 });
+            return { tokenId: r.tokenId, seed: CIPNFT.state.classicSeedHex };
+        }""")
+        check(res["tokenId"] > 0, f"old client: minted capsule #{res['tokenId']}")
+        open_own(a, res["tokenId"], "made by the previous client")
+        seed_new = a.page.evaluate("""async () => { CIPNFT.clearSeed(); await CIPNFT.deriveKeyFromSignature(); return CIPNFT.state.classicSeedHex; }""")
+        check(seed_new == res["seed"], "the new client derives the same Classic key from the wallet signature")
+    except Exception:
+        try: a.shot("FAIL_old_client")
+        except Exception: pass
+        raise
+    finally:
+        a.close()
+
+
+
+def scenario_phone(b, env):
+    print("Phone (390 px): the whole Classic sale on a small screen", flush=True)
+    w3 = Web3(Web3.HTTPProvider(env.rpc_url))
+    cip = w3.eth.contract(address=env.info["v11"], abi=ART["v11"]["abi"])
+    seller = Actor(b, env, "v11", 9, "m-seller", SHOTS, mobile=True)
+    buyer = Actor(b, env, "v11", 0, "m-buyer", SHOTS, mobile=True)
+    try:
+        seller.goto("index.html")
+        phone_view(seller, "home")
+        seller.page.get_by_role("button", name="Menu").click()
+        seller.page.wait_for_timeout(200)
+        phone_view(seller, "home_menu")
+        seller.page.keyboard.press("Escape")
+        seller.goto("mint.html#overview")
+        phone_view(seller, "overview_new")
+        setup_classic(seller)
+        phone_view(seller, "overview_keys")
+        accept_terms_overview(seller)
+        seller.goto("mint.html#seal")
+        seller.page.fill("#seal-title", "Field Notes 12")
+        phone_view(seller, "seal_form")
+        content = "Phone-sealed notes: the sample at 37 °C doubled in 40 minutes."
+        tid, _ = seal(seller, "Field Notes 12", content, view_key=True)
+        phone_view(seller, "sealed")
+        list_for_sale(seller, tid, "4")
+        phone_view(seller, "capsules")
+        seller.goto("mint.html#keys")
+        phone_view(seller, "keys")
+        seller.goto("terms.html")
+        phone_view(seller, "terms")
+
+        setup_classic(buyer)
+        buyer.goto("marketplace.html")
+        phone_view(buyer, "marketplace")
+        buyer.goto(f"marketplace.html#capsule-{tid}")
+        buyer.dialog(f"Capsule #{tid}")
+        phone_view(buyer, "capsule_dialog")
+        make_offer(buyer, tid, expect_terms_prompt=True)
+        deliver(seller, tid)
+        phone_view(seller, "deals_seller")
+        buyer.goto("mint.html#deals")
+        phone_view(buyer, "deals_buyer")
+        d = open_check(buyer, tid)
+        phone_view(buyer, "check_dialog")
+        d.get_by_role("button", name=re.compile(r"^Complete purchase for")).click()
+        buyer.toast(f"Capsule #{tid} is yours.")
+        check(owner_of(w3, cip, tid) == buyer.address, "phone: the buyer owns the capsule after the purchase")
+        open_own(buyer, tid, content)
+        phone_view(buyer, "opened")
+        buyer.page.locator(".wallet-btn").click()
+        buyer.page.wait_for_timeout(200)
+        phone_view(buyer, "wallet_menu")
+        for a in (seller, buyer):
+            check(not a.native_dialogs, f"{a.name}: no native alert/confirm dialogs ({a.native_dialogs[:2]})")
+            check(not a.js_errors, f"{a.name}: no uncaught page errors ({a.js_errors[:2]})")
+    except Exception:
+        for a in (seller, buyer):
+            try: a.shot(f"FAIL_phone_{a.name}")
+            except Exception: pass
+        raise
+    finally:
+        seller.close(); buyer.close()
+
+
+
+
+SCENARIOS = [scenario_v11, scenario_pqc, scenario_v10, scenario_old_client, scenario_phone]
+
+
+def main():
+    global HAVE_OLD
+    wanted = sys.argv[1:]
+    os.makedirs(SHOTS, exist_ok=True)
+    work = workdir()
+    t0 = time.time()
+    v10, v11 = build_artifacts(work)
+    ART["v11"] = json.load(open(v11))["CryptonftEncryptedListingNFT"]
+    if v10:
+        ART["v10"] = json.load(open(v10))["CryptonftEncryptedListingNFT"]
+    site = os.path.join(work, "site")
+    HAVE_OLD = build_site(site)
+    env = Env(site, v10, v11, work)
+    failed, skipped = None, []
+    try:
+        with browser() as b:
+            for sc in SCENARIOS:
+                if wanted and sc.__name__ not in wanted:
+                    continue
+                if sc is scenario_v10 and not v10 or sc is scenario_old_client and not HAVE_OLD:
+                    skipped.append(sc.__name__)
+                    continue
+                try:
+                    sc(b, env)
+                except Exception:
+                    failed = sc.__name__
+                    traceback.print_exc()
+                    break
+    finally:
+        env.close()
+    note = f"; skipped {', '.join(skipped)} (v1.0 release {os.environ.get('CIPNFT_OLD_REF') or 'commit'} not in git)" if skipped else ""
+    print(f"\n{len(PASSED)} checks passed in {time.time() - t0:.0f}s{note}" + (f"; FAILED in {failed}" if failed else ""))
+    print(f"Screenshots: {SHOTS}")
+    sys.exit(1 if failed else 0)
+
+
+if __name__ == "__main__":
+    main()
