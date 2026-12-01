@@ -1,13 +1,14 @@
 # CIPNFT — Confidential research portal
 
-CIPNFT seals research and intellectual property in the browser, stores the encrypted capsule on GenesisL1, and provides a marketplace for escrowed exchanges. Portal v7 combines a wide, readable product portal with blue light and dark themes with a separate research dashboard, marketplace and personal vault.
+CIPNFT seals research and intellectual property in the browser, stores the encrypted capsule on GenesisL1, and provides a marketplace for escrowed exchanges. Portal v7 combines a wide, readable product portal, blue light and navy dark themes, and a separate research dashboard, marketplace and personal vault.
 
 - [Website](https://cipnft.com/)
 - [GitHub Pages](https://genesisl1.github.io/cipnft/)
-- [Protocol whitepaper](./CIPNFT_on_GenesisL1_Whitepaper.pdf)
-- [Post-quantum paper](./cipnft-pqc-paper.pdf)
+- [Protocol whitepaper](./CIPNFT_on_GenesisL1_Whitepaper.pdf) (v1.1, December 2026)
+- [Post-quantum paper](./cipnft-pqc-paper.pdf) (v1.1, December 2026)
+- [Disclaimer](./disclaimer.html)
 
-## Run and deploy
+## Run locally
 
 The repository root is the complete website. No package installation, compilation, backend, API key or environment file is required. All fonts, illustrations and cryptographic libraries are included.
 
@@ -17,7 +18,13 @@ python3 -m http.server 8000
 
 Open <http://localhost:8000/>. Wallet operations require HTTPS in production; localhost is suitable for development.
 
-For GitHub Pages, publish **main / (root)** in **Settings → Pages → Deploy from a branch**. The included `.nojekyll` allows assets to be served without Jekyll processing. Relative application links also work at `/cipnft/`. See [DEPLOY.md](./DEPLOY.md) for deployment and verification.
+## Publish and deploy
+
+- **Website on GitHub Pages**: publish **main / (root)** in **Settings → Pages → Deploy from a branch**. The included `.nojekyll` lets assets be served without Jekyll processing, and relative links also work at `/cipnft/`. See [DEPLOY.md](./DEPLOY.md).
+- **Website on your own server**: [`deploy/server/`](./deploy/server) builds the site's files, publishes them with rsync and serves them with nginx.
+- **Contract**: [`deploy/contract/`](./deploy/contract) has the v1.1 release artifact, a browser page that deploys it from your wallet and winds down the earlier contract, and a script that publishes the source on the explorer.
+
+[deploy/README.md](./deploy/README.md) gives the release order and every step.
 
 ## Website structure
 
@@ -25,47 +32,66 @@ For GitHub Pages, publish **main / (root)** in **Settings → Pages → Deploy f
 | --- | --- |
 | `index.html`, `front.css`, `front.js` | Wide product portal, navigation rail and direct tool entry points |
 | `dashboard.html`, `dashboard.js` | Research workspace, public listings and setup guide |
-| `marketplace.html`, `market.js` | Capsule discovery and offers |
+| `marketplace.html`, `market.js` | Capsule discovery, search across all listings, and offers |
 | `mint.html`, `vault.js` | Keys, sealing, owned capsules, offers and opening content |
 | `terms.html`, `terms-page.js` | Current on-chain Terms and acceptance |
+| `disclaimer.html` | Privacy, disclosure, escrow, IP and platform limitations |
 | `verify.html` | Compatibility redirect for earlier capsule links |
 | `cipnft.js` | Version-aware wallets, encryption and contract calls |
-| `disclaimer.html` | Privacy, disclosure, escrow, IP and platform limitations |
-| `theme-init.js`, `theme.js`, `theme.css` | Early theme selection and a persistent light/dark switch |
-| `config.js` | Network, RPC, explorer and existing contract address |
-| `ui.js` | Shared navigation, dialogs and interface components |
+| `ui.js` | Shared navigation, dialogs, the network panel and interface components |
+| `config.js` | Network, RPC, explorer, the contract in use and earlier contracts |
+| `theme-init.js`, `theme.js`, `theme.css` | Early theme selection and a persistent light and dark switch |
 | `style.css`, `platform.css`, `studio.css`, `readability.css`, `contrast.css` | Shared responsive styles |
 | `assets/`, `og/`, `vendor/` | Self-hosted fonts, artwork, social image and libraries |
-| `cipnft.sol` | v1.1 Solidity source supplied with the protocol update |
-| `tests/`, `whitepaper/`, `CHANGELOG.md` | Protocol tests, paper source and protocol release notes |
+| `cipnft.sol` | Solidity source of contract v1.1 |
+| `deploy/` | Contract deployment and server publishing |
+| `whitepaper/` | LaTeX sources of both papers, and their first editions |
+| `tests/` | Contract tests and browser tests |
 
-## Network and contract
+## Network and contracts
 
-The frontend retains the configured contract at `0x05e4F1929947bE93a853F2de155fc1d6137f8446` on GenesisL1, chain ID `29`, using `https://rpc.genesisl1.org` for public reads and `https://gl1x.com` for explorer links.
+`config.js` sets the network and the contract the website uses:
 
-The configured live contract is v1.0. The bundled source is v1.1, and the browser client supports both versions. Publishing this website does **not** deploy, upgrade or migrate a smart contract. Features that require v1.1 are detected at runtime; publishing the v1.1 source does not add them to the live v1.0 deployment. See [CHANGELOG.md](./CHANGELOG.md) for protocol changes.
+| Setting | Value today |
+| --- | --- |
+| `CONTRACT_ADDRESS` | `0x05e4F1929947bE93a853F2de155fc1d6137f8446`, the v1.0 deployment |
+| `CONTRACT_LABEL` | optional name shown for it, such as `"v1.1"` |
+| `PREVIOUS_CONTRACTS` | optional earlier contracts: `[{ address, label }]` |
+| `CHAIN_NAME`, `EXPECTED_CHAIN_ID`, `NATIVE_SYMBOL` | GenesisL1, `29`, L1 |
+| `RPC_URL` | `https://rpc.genesisl1.org`, for public reads |
+| `EXPLORER_URL` | `https://gl1x.com`, for transaction and address links |
+
+The browser client detects the contract version and works with both v1.0 and v1.1. Publishing the website does **not** deploy, upgrade or migrate a contract. After v1.1 is deployed, `config.js` names it and lists v1.0 under `PREVIOUS_CONTRACTS`. The network panel then switches between the two, a notice shows while the earlier one is in use, and `?contract=0x…` opens the website on a listed contract. Each contract has its own capsules, offers, keys and Terms acceptance.
 
 ## Privacy and keys
 
 Encryption and decryption happen in the browser. Public titles, ownership and ciphertext are on-chain. Anyone holding an appropriate decryption or view key can open the corresponding content. Back up keys before changing browser, device or origin: browser storage is specific to its origin, and lost keys cannot be recovered by the website.
 
-A seller's key delivery discloses content before settlement. Buyers can withdraw an offer before finalization; the applicable Terms describe obligations after a correct delivery. The website does not make disclosure reversible.
+For confidentiality that must outlast elliptic-curve cryptography, seal in post-quantum mode with a generated post-quantum key, not one created from a wallet signature. The [post-quantum paper](./cipnft-pqc-paper.pdf) explains why.
 
-## Protocol tests
+A seller's key delivery discloses content before settlement. Buyers can withdraw an offer before finalization; the applicable Terms describe obligations after a correct delivery. The website does not make disclosure reversible. The [disclaimer](./disclaimer.html) is a static operational notice, separate from the on-chain Terms.
 
-The supplied protocol suite compiles Solidity 0.8.26 with optimizer enabled (200 runs), targeting Paris. Tests deploy to a local EVM, never to the live network.
+## Papers
+
+The whitepaper and the post-quantum paper are built from `whitepaper/` with pdflatex:
+
+```sh
+make -C whitepaper publish    # builds both PDFs and copies them to the repository root
+```
+
+Builds use a fixed date, so the same sources give byte-identical PDFs. The first editions (February 2026) are kept in `whitepaper/` and published with the website.
+
+## Tests
+
+The contract suite compiles Solidity 0.8.26 with optimizer enabled (200 runs), targeting Paris, and deploys to a local EVM, never to the live network.
 
 ```sh
 python3 -m pip install -r tests/requirements.txt
 python3 -m unittest discover -s tests -v
 ```
 
-Browser transaction tests and their dependencies are documented in [tests/e2e/README.md](./tests/e2e/README.md). These are optional development tools, not deployment requirements. They use the Dashboard as the wallet-enabled workbench; the product homepage intentionally does not load the wallet client.
+The browser tests drive the website in Chrome against a local chain: sales on v1.1 and v1.0, the switch to an earlier contract, the contract administration page, the v1.0 client's capsules and keys, phone screens, and both themes on every page, with optional axe-core accessibility checks. See [tests/e2e/README.md](./tests/e2e/README.md). These are development tools, not deployment requirements.
 
 ## License
 
-MIT; see [LICENSE.txt](./LICENSE.txt). Font licenses are included in `assets/fonts/`.
-
-## Disclaimer
-
-The disclaimer is a static operational notice; the existing on-chain Terms and wallet acceptance flow are separate.
+MIT; see [LICENSE.txt](./LICENSE.txt). The IBM Plex font license is in `assets/fonts/`.

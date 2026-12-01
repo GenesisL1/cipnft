@@ -1,5 +1,58 @@
 # Changelog
 
+## Interface v7, deployment kit and papers (December 2026)
+
+### Interface
+
+- Portal v7 design: blue light and navy dark themes with a header switch that
+  follows the system until the visitor chooses (`theme-init.js`, `theme.js`,
+  `theme.css`), and a disclaimer page linked from the portal, the workspace
+  navigation and the footers.
+- Earlier contracts: `config.js` may name `CONTRACT_LABEL` and list
+  `PREVIOUS_CONTRACTS`. The network panel switches contracts, a notice shows
+  while an earlier one is in use, `?contract=0x…` selects a listed contract,
+  and the footer shows the contract in use. Capsules sealed on v1.0 stay
+  reachable after the site moves to v1.1.
+- Marketplace search, mode filter and price sorting cover all listings, not
+  only the current page.
+- Wording: withdrawing after a delivery is described as a matter for the
+  accepted Terms, not a breach; page descriptions say "key-based access";
+  "Ciphertext in contract storage".
+- Accessibility: the theme switch's accessible name starts with its visible
+  label; the logo link's name contains its text; the Vault has a page heading
+  on every screen size. In the dark theme, select arrows keep their size.
+- Fonts the design never used (Inter Tight, Newsreader, IBM Plex Serif) are
+  removed; the link preview image is re-rendered.
+- Removed `web/config.js`, an unused copy of `config.js`.
+
+### Deployment (`deploy/`)
+
+- `deploy/contract/admin.html`: deploys contract v1.1 from the administrator's
+  wallet, checks the deployed code against the release artifact, sets fees and
+  offer rules, and gives the `config.js` lines; winds down an earlier contract
+  (refund expired offers, withdraw fees); publishes Terms versions.
+- The release artifact and its exact compiler input; `build.py` reproduces
+  them, `verify.py` publishes the source on the GL1X explorer.
+- `deploy/server/`: `build_site.py` and `publish.sh` assemble and copy the
+  site's files; an nginx configuration with HTTPS, caching and security
+  headers.
+
+### Papers
+
+- Whitepaper v1.1 (December 2026): links to the website, source code and
+  companion paper; references cited and corrected; hybrid envelopes
+  corrected; N4 aligned with the Terms in force.
+- Post-quantum paper v1.1 (December 2026), now with LaTeX source: matches the
+  implementation (classic mode, the ML-KEM wrap, view keys, contract 1.1.0)
+  and limits the signature-compromise claim to post-quantum keys generated
+  independently of the wallet. Version 1.0 is kept in `whitepaper/`.
+
+### Tests
+
+- Browser scenarios for the contract switch, the administration page, and
+  the themes (first paint, persistence, sync between tabs, every page in dark
+  on desktop and phone with axe-core).
+
 ## 1.1.0 (November 2026)
 
 Contract and dApp changes following Sherlock's security review of CIPNFT
@@ -113,9 +166,9 @@ and keys made with the previous version open unchanged.
 
 ### Deployment
 
-v1.1 is a new contract. Tokens minted on the v1.0 contract stay there; set
-`CONTRACT_ADDRESS` in `config.js` once v1.1 is deployed. Compiler settings:
-solc 0.8.26, optimizer 200 runs, EVM version `paris`.
+v1.1 is a new contract. Tokens minted on the v1.0 contract stay there. Deploy
+v1.1 and point `config.js` to it as described in `deploy/README.md`. Compiler
+settings: solc 0.8.26, optimizer 200 runs, EVM version `paris`.
 
 ## 1.0.0 (February 2026)
 
