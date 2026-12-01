@@ -51,32 +51,39 @@ The blockchain becomes the vault.
 
 ## 🔐 Full User Flow
 
-### 1️⃣ Key Login / Registration
+The site has three parts: the landing page, the **Marketplace** and the
+**Vault** (`mint.html`), where everything that needs your wallet happens.
 
--   Generate or import encryption keys
--   Save private + view keys securely
--   Optionally register key on‑chain
+### 1️⃣ Set up (Vault → Overview, once per wallet)
+
+1.  Connect a wallet (EIP-6963 discovery; the site offers to switch your
+    wallet to GenesisL1)
+2.  Create your encryption key: Classic (X25519, derived from a wallet
+    signature) and, if you want it, post‑quantum (ML‑KEM‑768, generated
+    or derived from a signature); download the backup
+3.  Register its public half on‑chain
+4.  Accept the on‑chain Terms
 
 ⚠️ If you lose your keys, decryption access is permanently lost.
 
 ------------------------------------------------------------------------
 
-### 2️⃣ Encrypt → Tokenize
+### 2️⃣ Seal → Tokenize (Vault → Seal a document)
 
-1.  Paste plaintext data
-2.  Browser encrypts locally
-3.  Mint NFT storing ciphertext on‑chain
+1.  Type or load the text, give it a public title (up to 5 words)
+2.  Choose Classic or post‑quantum, and optionally a view key to share
+3.  The browser encrypts locally; the mint stores the ciphertext on‑chain
 
-The NFT now represents an encrypted container of value.
+The capsule now represents an encrypted container of value.
 
 ------------------------------------------------------------------------
 
-### 3️⃣ View / Verify
+### 3️⃣ Open (Vault → Open a capsule)
 
--   Load token by ID
--   Fetch on‑chain ciphertext
--   Attempt decryption with your keys
--   Verify delivery status (if traded)
+-   Owners open a capsule with their key, anyone else with its view key
+-   Decryption happens in the browser; the text can be copied or
+    downloaded
+-   Earlier links (`verify.html?tokenId=N`) open the same view
 
 ------------------------------------------------------------------------
 
@@ -99,24 +106,41 @@ correct one. A buyer who withdraws after a correct delivery is in breach
 of the Terms, not of the protocol; the chain records the delivery and
 the withdrawal (`OfferWithdrawnAfterDelivery`). See whitepaper §9.6.
 
+In the interface: sellers list capsules under **Your capsules** and
+deliver keys under **Deals**; buyers make offers from the **Marketplace**
+and use **Check and buy** under **Deals**, which shows the decrypted
+contents and the delivery hash before anything is paid.
+
 Refunds or proceeds that cannot be sent to an address are credited to
-it; withdraw them to any address with `withdrawPayments(to)` (shown under
-My Offers in the console).
+it; withdraw them to any address with `withdrawPayments(to)` (shown in
+the Vault's Overview and Deals when there is a balance).
 
 ------------------------------------------------------------------------
 
 ## 🏗 Repository Structure
 
 -   `cipnft.sol` --- NFT + encrypted payload + escrow logic
--   `cipnft.js` --- shared client library (wallet, crypto, contract calls; works with contract v1.0 and v1.1)
--   `index.html / index.js` --- Landing page
--   `mint.html / mint_console.js` --- Console: keys, encrypt & mint, offers and deliveries
--   `marketplace.html / marketplace.js` --- Trading UI
--   `terms.html / terms.js` --- On‑chain TOS flow
+-   `cipnft.js` --- client library: wallets, keys, encryption, contract
+    calls (works with contract v1.0 and v1.1); no HTML
+-   `ui.js` --- interface toolkit: header, dialogs, toasts, capsule sheets
+-   `index.html / home.js` --- Landing page
+-   `marketplace.html / market.js` --- Listed capsules and offers
+-   `mint.html / vault.js` --- Vault: overview, sealing, your capsules,
+    deals, opening capsules, keys
+-   `terms.html / terms-page.js` --- On‑chain Terms: reading and accepting
+-   `verify.html` --- Redirect for earlier links to the Vault
+-   `style.css`, `assets/` --- Styles, icon and self‑hosted IBM Plex fonts
+    (SIL Open Font License, `assets/fonts/OFL-IBM-Plex.txt`)
 -   `config.js` --- Network + contract config
--   `tests/` --- Python contract tests
+-   `vendor/` --- ethers, libsodium, ML‑KEM (WebAssembly)
+-   `tests/` --- Python contract tests; `tests/e2e/` browser tests
 -   `whitepaper/` --- Whitepaper source (LaTeX) and v1.0 PDF
 -   `CHANGELOG.md` --- Contract and dApp changes
+
+The interface is plain HTML, CSS and JavaScript with no build step. It
+never inserts HTML built from chain data: titles and contents are always
+rendered as text, and Terms written in HTML are rebuilt element by
+element from a small allowlist of tags.
 
 ------------------------------------------------------------------------
 
@@ -148,7 +172,21 @@ python3 -m unittest discover -s tests -v
 
 The suite compiles the contract with solc 0.8.26 (downloaded by
 py‑solc‑x on first run). To use a prebuilt artifact instead, set
-`CIPNFT_ARTIFACT`; see the header of `tests/test_cipnft.py`.
+`CIPNFT_ARTIFACT`; see the header of `tests/test_cipnft.py`. Besides a
+test for each fix, it runs randomized sequences of offers, deliveries,
+sales, refunds and erasures and checks after every step that the
+contract's balance equals the escrow it owes plus credited payments.
+
+The browser tests run the dApp in Chrome against a local chain: sales
+on v1.1 (Classic and post‑quantum) and v1.0, compatibility with capsules
+made by the v1.0 client, hostile titles, wallet and network changes,
+keyboard use and a phone‑size screen. See `tests/e2e/README.md`.
+
+``` bash
+pip install -r tests/e2e/requirements.txt
+python3 -m playwright install chromium
+python3 tests/e2e/run_e2e.py
+```
 
 ------------------------------------------------------------------------
 

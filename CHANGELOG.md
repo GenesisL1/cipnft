@@ -22,6 +22,10 @@ was revised to v1.1 to match.
   fees are sent directly; if the recipient cannot receive native coin, the
   amount is credited to `pendingPayments` and withdrawn to any address with
   `withdrawPayments(to)`. No recipient can block a refund or lock escrow.
+  Direct payouts forward at most `PAYOUT_GAS` (100,000) gas and copy no
+  return data, so a recipient contract can neither burn the caller's gas nor
+  return a large blob to make the transaction run out of gas; it is credited
+  instead.
 - **#25, dead code and documentation.** Removed `IERC721Receiver`, unused
   errors and the unused `OfferAccepted` event; transfer and approval functions
   revert with `TRANSFERS_DISABLED`; interface notes and comments corrected. The
@@ -64,19 +68,47 @@ To support that:
 
 ### dApp
 
+New interface: a landing page, the Marketplace, and a Vault with Overview,
+Seal a document, Your capsules, Deals, Open a capsule and Keys. Earlier
+links (`verify.html?tokenId=N`, old Vault anchors) still work, and capsules
+and keys made with the previous version open unchanged.
+
 - Detects the contract version and works with both the v1.0 deployment and v1.1
-- Buyer verification reads the delivery at one block, checks the seller still
-  owns the token, the sale nonce and the erase state, and computes the delivery
-  hash that finalization quotes
-- Warns before finalizing a delivery whose view key was set by the seller
-- Asks for Terms acceptance before an offer or a delivery
-- Shows credited payments with a withdraw button (My Offers)
+- Buyer verification reads the delivery at one block, checks the offer, its
+  expiry, that the seller still owns the token, the sale nonce and the erase
+  state, and computes the delivery hash that finalization quotes. **Check and
+  buy** shows the decrypted contents and the delivery hash before payment;
+  payment stops if the delivery changed after the check
+- Warns before finalizing a delivery whose view key was set by the seller, and
+  before cancelling after a delivery (the Terms still apply)
+- Asks for Terms acceptance before sealing, an offer or a delivery
+- Shows credited payments with a withdraw form (Overview and Deals)
+- Ciphertext authentication data, delivery hashes and locally stored keys use
+  the contract's chain id, not the wallet's current chain
+- Wallets: EIP-6963 discovery with a chooser, account and network changes
+  followed without reloading, one-click switch to GenesisL1 (adding it to the
+  wallet if needed), Disconnect remembered across reloads
+- No HTML is built from chain data; titles and contents render as text, and
+  HTML Terms are rebuilt from an allowlist (only http(s) and mailto links)
+- Accessible: keyboard-operable dialogs and menus, visible focus, WCAG 2.2 AA
+  contrast, works on phone screens
+- Self-hosted IBM Plex fonts (no requests to font services), transaction links to
+  the GL1X explorer, plain-language messages for contract errors
 - `refundExpiredOffer` defaults to the connected account
-- Custom contract errors shown with plain-language hints
+- Removed the previous page scripts (`app.js`, `console.js`, `mint.js`,
+  `mint_console.js`, `marketplace.js`, `index.js`, `terms.js`, `verify.js`,
+  `effects.js`)
 
 ### Tests and documentation
 
-- `tests/`: Python test suite (web3, eth-tester) covering each fix and the sale flow
+- `tests/`: Python test suite (web3, eth-tester): each fix, the sale flow,
+  payouts to contracts that reject, burn gas or return large data, and
+  randomized sequences that check escrow accounting and the offer indexes
+  after every step
+- `tests/e2e/`: browser tests (Playwright, Python) of the dApp in Chrome
+  against a local chain: sales on v1.1 and v1.0, the v1.0 client's capsules
+  and keys, hostile content, wallet and network changes, keyboard use, phone
+  screens, and optional axe-core accessibility checks
 - Whitepaper v1.1 with LaTeX source in `whitepaper/`; v1.0 PDF kept
 
 ### Deployment
