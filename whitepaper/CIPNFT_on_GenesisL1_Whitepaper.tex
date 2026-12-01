@@ -1,4 +1,4 @@
-% CIPNFT on GenesisL1 — whitepaper, version 1.1 (November 2026)
+% CIPNFT on GenesisL1 — whitepaper, version 1.1 (December 2026)
 % Build: make (pdflatex via latexmk; TeX Live with txfonts, tikz, listings).
 % `make publish` copies the PDF to the repository root, the file cipnft.com links to.
 % Version 1.0 (February 2026) is kept as CIPNFT_on_GenesisL1_Whitepaper_v1.0.pdf.
@@ -58,7 +58,7 @@ for Confidential Intellectual Property Tokenization and Exchange\par}
 \vspace{2pt}
 {\small\ttfamily (reference implementation: browser-only client + on-chain encrypted metadata NFT contract)\par}
 \vspace{8pt}
-{\small Version 1.1 \textperiodcentered{} November 2026 \quad (version 1.0: February 2026)\par}
+{\small Version 1.1 \textperiodcentered{} December 2026 \quad (version 1.0: February 2026)\par}
 \vspace{14pt}
 \end{center}
 }]
@@ -87,12 +87,23 @@ We provide a precise specification of the on-chain data model, the client crypto
 \item Security review (Section~\ref{sec:review}); planned seller-safe release mode (Section~\ref{sec:sellersafe}).
 \end{itemize}}}
 
+\medskip
+\noindent\fbox{\parbox{\dimexpr\columnwidth-2\fboxsep-2\fboxrule}{\small\raggedright
+\textbf{Resources}
+\begin{itemize}[leftmargin=1.1em]
+\item Website and reference client: \url{https://cipnft.com}
+\item Source code, contract, tests and the \LaTeX{} source of this paper~\cite{repo}:\newline \url{https://github.com/GenesisL1/cipnft}
+\item Companion paper on the cryptographic design~\cite{pqcpaper}:\newline \url{https://cipnft.com/cipnft-pqc-paper.pdf}
+\item The contract on GenesisL1 (chain ID 29), version 1.0:\newline \code{0x05e4F1929947bE93a853F2de155fc1d6137f8446}\newline The repository lists the address of each later deployment.
+\item Version 1.0 of this paper:\newline \url{https://cipnft.com/whitepaper/CIPNFT_on_GenesisL1_Whitepaper_v1.0.pdf}
+\end{itemize}}}
+
 \section{Introduction}
 \textbf{CIPNFT as IP tokenization.} At a protocol level, CIPNFT can be viewed as \emph{IP tokenization} for confidential knowledge: the NFT represents a transferable, verifiable capability to decrypt a specific ciphertext capsule, and market operations (listing, escrowed offers, delivery, finalization) provide an auditable mechanism for licensing or sale. Hence, the ``token'' is not a claim that the underlying idea becomes scarce; it is a portable, consensus-tracked handle over a cryptographic access right.
 
-Blockchains provide public verifiability, globally consistent ordering, and programmable settlement. For science and IP markets, these primitives are attractive for: timestamped provenance, reproducible audit trails, automated licensing, and new funding mechanisms. Yet public ledgers also create an immediate confidentiality problem: if research artifacts or proprietary datasets are published in plaintext, they are instantly and irrevocably disclosed.
+Blockchains provide public verifiability, globally consistent ordering, and programmable settlement~\cite{nakamoto}. For science and IP markets, these primitives are attractive for: timestamped provenance, reproducible audit trails, automated licensing, and new funding mechanisms. Yet public ledgers also create an immediate confidentiality problem: if research artifacts or proprietary datasets are published in plaintext, they are instantly and irrevocably disclosed.
 
-Most NFT infrastructures respond by storing only a pointer (URL) to metadata and placing the data behind a private server, a cloud bucket, or a gated API. This approach reintroduces trusted intermediaries and introduces fragility: link rot, centralized censorship, mutable metadata, and uncertain long-term availability. Recent analyses show significant centralization of NFT metadata hosting in practice, undermining the permanence narrative of NFTs.
+Most NFT infrastructures respond by storing only a pointer (URL) to metadata and placing the data behind a private server, a cloud bucket, or a gated API. This approach reintroduces trusted intermediaries and introduces fragility: link rot, centralized censorship, mutable metadata, and uncertain long-term availability. Recent analyses show significant centralization of NFT metadata hosting in practice, undermining the permanence narrative of NFTs~\cite{hidden}.
 
 CIPNFT addresses this tension directly by elevating ciphertext to a native on-chain object. The protocol is built around a simple but powerful idea:
 \begin{quote}\itshape
@@ -160,7 +171,7 @@ We therefore seek a design in which:
 
 \textbf{N3: On-chain correctness verification of envelope decryption.} Without suitable cryptographic precompiles, a typical EVM cannot verify X25519 or ML-KEM-768 decapsulation; verification is performed client-side.
 
-\textbf{N4: On-chain enforcement of payment after disclosure.} Once a buyer can decrypt a delivered envelope, no contract can take that knowledge back. Because the contract cannot tell a faulty delivery from a correct one (N3), the buyer may withdraw escrow until finalization. A buyer who withdraws after a correct delivery is in breach of the governing terms, not of the protocol (Section~\ref{sec:withdraw}).
+\textbf{N4: On-chain enforcement of payment after disclosure.} Once a buyer can decrypt a delivered envelope, no contract can take that knowledge back. Because the contract cannot tell a faulty delivery from a correct one (N3), the buyer may withdraw escrow until finalization. Whether a buyer who withdraws after a correct delivery owes the price is a matter for the governing terms, not for the protocol (Section~\ref{sec:withdraw}).
 
 \section{System Model and Notation}
 \subsection{Entities}
@@ -188,8 +199,8 @@ Let:
 \begin{itemize}
 \item $M$ be plaintext metadata (UTF-8 bytes), bounded in size.
 \item $\DEK \leftarrow \{0,1\}^{256}$ be a random 32-byte data-encryption key.
-\item $\Keccak(\cdot)$ be Keccak-256 (as used by Ethereum), producing a 32-byte digest.
-\item XChaCha20-Poly1305 be an AEAD scheme with 24-byte nonce and 16-byte tag.
+\item $\Keccak(\cdot)$ be Keccak-256 as used by Ethereum (the Keccak permutation of FIPS~202~\cite{fips202} with Keccak's original padding), producing a 32-byte digest.
+\item XChaCha20-Poly1305 be the extended-nonce variant~\cite{xchacha} of the ChaCha20-Poly1305 AEAD~\cite{rfc8439}, with a 24-byte nonce and a 16-byte tag.
 \item $\mathsf{Seal}(\cdot)$ denote anonymous public-key encryption (sealed box) to a recipient public key.
 \item $n$ be a token's sale nonce and $\hd$ a delivery hash (Section~\ref{sec:binding}).
 \end{itemize}
@@ -208,7 +219,8 @@ where:
 
 \subsection{Associated data binding}
 To prevent replay of ciphertext across contracts or chains, the reference implementation uses associated data
-\[ \mathsf{AAD} \leftarrow \mathsf{Encode}(\code{chainId}, \code{contractAddress}). \]
+\[ \mathsf{AAD} \leftarrow \mathsf{uint256}(\code{chainId}) \parallel \mathsf{address}(\code{contract}), \]
+the 52-byte packed encoding of the chain ID and the contract address.
 Then encryption uses
 \[ C \leftarrow \mathit{nonce} \parallel \text{XChaCha20-Poly1305}.\Enc_{\DEK}(M; \mathsf{AAD}). \]
 Decryption checks the tag under the same AAD.
@@ -219,9 +231,9 @@ Decryption checks the tag under the same AAD.
 CIPNFT supports two mutually exclusive envelope modes for $\Eown$.
 
 \subsubsection{Mode 0: Classic sealed box}
-Let $(pk_u, sk_u)$ be the user encryption key pair, with $pk_u \in \{0,1\}^{256}$ (32 bytes) in X25519 format. Then
+Let $(pk_u, sk_u)$ be the user encryption key pair, with $pk_u \in \{0,1\}^{256}$ (32 bytes) in X25519 format~\cite{rfc7748}. Then
 \[ \Eown \leftarrow \mathsf{Seal}_{pk_{\mathrm{owner}}}(\DEK), \]
-implemented as \code{crypto\_box\_seal} in libsodium. This is an anonymous envelope: the recipient can decrypt but cannot identify the sender by cryptographic means.
+implemented as \code{crypto\_box\_seal} in libsodium~\cite{sealed}. This is an anonymous envelope: the recipient can decrypt but cannot identify the sender by cryptographic means.
 
 \textbf{Size.} For a 32-byte message, the sealed box has 48 bytes of overhead, producing an 80-byte envelope.
 
@@ -240,7 +252,7 @@ where $ss \in \{0,1\}^{256}$ is a 32-byte shared secret. Then $\DEK$ is wrapped 
 \subsection{Optional view key wrap}
 A view key enables controlled disclosure to non-owners without changing token ownership. Let $v$ be a human-shareable view key string. Derive a symmetric key via a hash:
 \[ K_v \leftarrow H(v), \]
-where the reference uses BLAKE2b-256 (libsodium \code{crypto\_generichash}) for $K_v \in \{0,1\}^{256}$. Then:
+where the reference uses BLAKE2b-256~\cite{blake2} (libsodium \code{crypto\_generichash}) for $K_v \in \{0,1\}^{256}$. Then:
 \[ \Wview \leftarrow \mathit{nonce}_v \parallel \text{XChaCha20-Poly1305}.\Enc_{K_v}(\DEK; \varnothing). \]
 Anyone who learns $v$ can recover $\DEK$ and decrypt $C$. The view key can be rotated by the current owner by rewriting $\Wview$.
 
@@ -298,7 +310,7 @@ saleNonce & Sale nonce $n$: incremented on every transfer, on a title change and
 Additionally, the token includes: (i) a short human-readable title stored in plaintext (bounded by 80 bytes and 5 words), and (ii) the Terms-of-Service version required at mint time.
 
 \subsection{Why transfers are restricted}\label{sec:transfers}
-Standard ERC-721 allows arbitrary transfers via \code{transferFrom} and approvals. CIPNFT intentionally disables these because transferring ownership without updating \code{ownerEncDEK} would strand ciphertext under the wrong envelope, breaking the ``owner can decrypt'' invariant. Therefore, the reference contract redefines transfer semantics through an escrowed offer flow that updates the envelope in the same logical deal process.
+Standard ERC-721~\cite{eip721} allows arbitrary transfers via \code{transferFrom} and approvals. CIPNFT intentionally disables these because transferring ownership without updating \code{ownerEncDEK} would strand ciphertext under the wrong envelope, breaking the ``owner can decrypt'' invariant. Therefore, the reference contract redefines transfer semantics through an escrowed offer flow that updates the envelope in the same logical deal process.
 
 The ERC-721 read interface (\code{ownerOf}, \code{balanceOf}, \code{Transfer} events) is kept so that wallets and explorers can index tokens, and the contract reports ERC-721 through ERC-165 for that purpose. \code{approve}, \code{setApprovalForAll}, \code{transferFrom} and \code{safeTransferFrom} always revert with \code{TRANSFERS\_DISABLED}; integrators must not treat CIPNFT tokens as freely transferable.
 
@@ -350,7 +362,7 @@ Placing encryption in the browser reduces trust in centralized backends. The cli
 \item verifies envelope correctness using $h = \Keccak(\DEK)$,
 \item reads a delivery at a single block and computes its delivery hash before finalizing (v1.1).
 \end{itemize}
-No plaintext needs to be sent to a server.
+No plaintext needs to be sent to a server. The client reaches wallets through the EIP-1193 provider interface~\cite{eip1193}, discovered with EIP-6963~\cite{eip6963}, and reads the chain over public JSON-RPC.
 
 \subsection{Key identities}
 The client maintains two independent encryption identities:
@@ -358,7 +370,7 @@ The client maintains two independent encryption identities:
 \item \textbf{Classic identity:} X25519 key pair derived from a 32-byte seed.
 \item \textbf{PQC identity:} ML-KEM-768 key pair derived from a raw seed (library-defined size).
 \end{enumerate}
-\textbf{Wallet-signature-derived seeds.} For usability, the reference implementation can derive seeds from an EIP-191 style wallet signature over a domain-separated message containing origin, account, chain ID, and contract address. This reduces friction but introduces an important caveat: some wallets may not produce deterministic signatures. Therefore, the client supports explicit seed export/import and on-chain key registration.
+\textbf{Wallet-signature-derived seeds.} For usability, the reference implementation can derive seeds from an EIP-191 style wallet signature over a domain-separated message containing origin, account, chain ID, and contract address. The Classic seed is the Keccak-256 hash of the signature; the post-quantum seed is its 64-byte BLAKE2b hash. This reduces friction but introduces an important caveat: some wallets may not produce deterministic signatures. Therefore, the client supports explicit seed export/import and on-chain key registration.
 
 \section{Protocol Flows}
 \subsection{Flow 1: Key registration}
@@ -526,7 +538,7 @@ Bob calls \code{finalizeOffer(42, $\hd$)}. The contract verifies offer validity,
 
 \section{IP Data Protection and DeSci Workflows}
 \subsection{Why DeSci needs confidentiality}
-DeSci aims to improve coordination, funding, and incentives in scientific production. However, scientific artifacts routinely traverse phases: private ideation $\rightarrow$ collaborative development $\rightarrow$ selective disclosure (review) $\rightarrow$ publication / commercialization. Each phase has different confidentiality requirements.
+DeSci aims to improve coordination, funding, and incentives in scientific production~\cite{desci2,desci1}. However, scientific artifacts routinely traverse phases: private ideation $\rightarrow$ collaborative development $\rightarrow$ selective disclosure (review) $\rightarrow$ publication / commercialization. Each phase has different confidentiality requirements.
 
 CIPNFT supports these phases by treating an artifact as a cryptographic capsule whose decryptability is transferable or shareable via view keys.
 
@@ -539,7 +551,7 @@ CIPNFT supports these phases by treating an artifact as a cryptographic capsule 
 
 \textbf{P3: Collaboration and handoff.} A lab can transfer ownership of the capsule to a partner institution, moving decryptability through the owner envelope without relying on shared passwords or centralized vaults.
 
-\textbf{P4: IP sale or licensing with escrow.} Because the encrypted capsule is represented as an NFT, these workflows naturally support tokenized IP transfer and secondary-market licensing primitives on GenesisL1. The deliver/finalize mechanism protects the buyer's payment on-chain; the seller's side of the exchange rests on the Terms and the on-chain record (Section~\ref{sec:withdraw}). Licenses can be included in $M$ (e.g., a signed PDF hash and terms) and/or represented via auxiliary tokens.
+\textbf{P4: IP sale or licensing with escrow.} Because the encrypted capsule is represented as an NFT, these workflows naturally support tokenized IP transfer and secondary-market licensing primitives on GenesisL1~\cite{peters,patent}. The deliver/finalize mechanism protects the buyer's payment on-chain; the seller's side of the exchange rests on the Terms and the on-chain record (Section~\ref{sec:withdraw}). Licenses can be included in $M$ (e.g., a signed PDF hash and terms) and/or represented via auxiliary tokens.
 
 \textbf{P5: Secure dataset manifests.} Large datasets can be stored off-chain (e.g., IPFS/Arweave/S3) while the on-chain plaintext contains only an encrypted manifest: content hashes, chunking strategy, access policy, and keys for encrypted blobs. The token becomes a transferable access capability to verifiable data.
 
@@ -548,9 +560,9 @@ CIPNFT does not prevent a legitimate recipient from redistributing $M$. Instead,
 
 \section{Post-Quantum Resistance}
 \subsection{Quantum threat model}
-Large-scale quantum computers threaten classical public-key cryptography based on discrete logarithms and factoring. In particular, Shor's algorithm breaks elliptic-curve Diffie--Hellman and RSA in polynomial time. Therefore, any confidentiality that depends on X25519 may be compromised retroactively by a ``store-now-decrypt-later'' adversary.
+Large-scale quantum computers threaten classical public-key cryptography based on discrete logarithms and factoring. In particular, Shor's algorithm~\cite{shor} breaks elliptic-curve Diffie--Hellman and RSA in polynomial time. Therefore, any confidentiality that depends on X25519 may be compromised retroactively by a ``store-now-decrypt-later'' adversary.
 
-Symmetric cryptography is more resilient: Grover's algorithm provides at most a quadratic speedup for brute force search, effectively halving security bits. Thus 256-bit symmetric keys remain conservative under quantum attack.
+Symmetric cryptography is more resilient: Grover's algorithm~\cite{grover} provides at most a quadratic speedup for brute force search, effectively halving security bits. Thus 256-bit symmetric keys remain conservative under quantum attack.
 
 \subsection{Why envelope mode matters}
 In CIPNFT:
@@ -561,13 +573,13 @@ In CIPNFT:
 Therefore the envelope is the main long-term confidentiality risk.
 
 \subsection{PQC envelope using ML-KEM-768}
-ML-KEM-768 is a module-lattice-based key encapsulation mechanism standardized by NIST (FIPS 203). It provides a public-key KEM that is believed secure against quantum adversaries under the Module-LWE assumption. CIPNFT uses ML-KEM-768 as follows:
+ML-KEM-768 is a module-lattice-based key encapsulation mechanism standardized by NIST (FIPS~203~\cite{fips203}) from CRYSTALS-Kyber~\cite{kyber}. It provides a public-key KEM that is believed secure against quantum adversaries under the Module-LWE assumption. CIPNFT uses ML-KEM-768 as follows:
 \begin{align*}
 (ct, ss) &\leftarrow \text{ML-KEM-768.Encaps}(pk^{\mathrm{PQC}}_{\mathrm{owner}}),\\
 \Eown &:= ct \parallel \mathit{nonce}_e \parallel{}\\
 &\qquad \text{XChaCha20-Poly1305}.\Enc_{ss}(\DEK; \mathsf{AAD}).
 \end{align*}
-This is a KEM--DEM-style hybrid: the KEM provides a shared secret, and AEAD wraps the DEK.
+This is a KEM--DEM-style hybrid: the KEM provides a shared secret, and AEAD wraps the DEK. The companion paper~\cite{pqcpaper} gives the post-quantum threat model, the exact envelope formats and the limits of this design.
 
 \subsection{Migration from classic to PQC}
 A key advantage of the envelope architecture is upgradability:
@@ -576,10 +588,10 @@ A key advantage of the envelope architecture is upgradability:
 \item The reference implementation treats mode as immutable per token for simplicity; a future version can support dual envelopes or mode upgrades.
 \end{itemize}
 
-\subsection{Hybrid envelopes (future direction)}
-For maximum robustness, a hybrid envelope can store both:
-\[ E = E_{\mathrm{classic}} \parallel E_{\mathrm{PQC}}, \]
-allowing decryption by either scheme during the transition era and preserving security if either classical or PQC assumptions fail. This increases on-chain storage costs but may be justified for high-value, long-lived IP.
+\subsection{Hybrid envelopes (future direction)}\label{sec:hybrid}
+For maximum robustness, a hybrid envelope derives its wrapping key from both a classical and a post-quantum shared secret:
+\[ K_{\mathrm{wrap}} = \mathsf{KDF}(ss_{\mathrm{X25519}} \parallel ss_{\mathrm{ML\text{-}KEM}} \parallel \mathit{context}), \]
+so an adversary must break both schemes, and confidentiality survives if either assumption holds. Storing two independent envelopes side by side, $E_{\mathrm{classic}} \parallel E_{\mathrm{PQC}}$, would not do this: either envelope opens the DEK, so the pair is only as strong as the weaker scheme. A hybrid envelope would be about 32 bytes longer than a post-quantum one (the ephemeral X25519 key); it is not part of version~1.1.
 
 \section{Ledger Survivability and Protocol Migration}\label{sec:survive}
 \subsection{Protocol vs ledger}
@@ -605,7 +617,7 @@ We outline two migration patterns.
 \mathit{link} = \langle \mathit{oldChain}, \mathit{oldContract}, \mathit{oldTokenId},\\
 \mathit{newChain}, \mathit{newContract}, \mathit{newTokenId}, \Keccak(C \parallel h) \rangle.
 \end{multline*}
-This forms a portable audit trail. Clients can verify $\sigma$ under the owner's on-chain address history. In this model, decryption uses the original AAD context; the migrated token acts as a recognized wrapper.
+This forms a portable audit trail. Clients can verify $\sigma$ under the owner's on-chain address history. Today $\sigma$ is an ECDSA signature; a ledger that adopts post-quantum signatures such as ML-DSA~\cite{fips204,dilithium} or SLH-DSA~\cite{fips205,sphincs} would let the same link survive a quantum adversary. In this model, decryption uses the original AAD context; the migrated token acts as a recognized wrapper.
 
 \textbf{Observation.} The reference implementation's use of $\mathsf{AAD} = (\code{chainId}, \code{contract})$ is a strong anti-replay defense within a chain ecosystem, but it means Pattern B requires clients to preserve the original AAD when decrypting legacy capsules. This is a solvable engineering issue: store the originating AAD context inside the migrated token and use it for decryption.
 
@@ -667,10 +679,10 @@ To reduce spam:
 \end{itemize}
 
 \subsection{Reference implementation v1.1}\label{sec:impl11}
-The v1.1 contract reports \code{VERSION()} = ``1.1.0'' (v1.0 has no such getter). It compiles with solc 0.8.26 (optimizer, 200 runs, EVM version Paris) to 23{,}199 bytes of runtime code, within the EIP-170 limit. A Python test suite (web3 and eth-tester) covers each change in this version, payouts to contracts that reject payment, burn gas or return large data, and randomized sequences of offers, deliveries, sales, refunds and erasures that check after every step that the contract holds exactly the escrow it owes plus credited payments. Browser tests run the reference client against a local chain, including capsules and keys made by the v1.0 client. The browser client detects the contract version and works with both the v1.0 deployment and v1.1. Tokens minted on the v1.0 contract remain there; owners who want them under v1.1 can follow Pattern A (Section~\ref{sec:survive}).
+The v1.1 contract reports \code{VERSION()} = ``1.1.0'' (v1.0 has no such getter). It compiles with solc 0.8.26 (optimizer, 200 runs, EVM version Paris) to 23{,}199 bytes of runtime code, within the EIP-170 limit. A Python test suite (web3 and eth-tester) covers each change in this version, payouts to contracts that reject payment, burn gas or return large data, and randomized sequences of offers, deliveries, sales, refunds and erasures that check after every step that the contract holds exactly the escrow it owes plus credited payments. Browser tests run the reference client against a local chain, including capsules and keys made by the v1.0 client. The browser client detects the contract version and works with both the v1.0 deployment and v1.1. Tokens minted on the v1.0 contract remain there, and the reference client keeps them reachable as an earlier contract; owners who want them under v1.1 can follow Pattern A (Section~\ref{sec:survive}). The source code, the release artifact and the deployment tools are in the repository~\cite{repo}.
 
 \section{Independent Security Review (November 2026)}\label{sec:review}
-Sherlock reviewed CIPNFT and GL1F between 16 and 26 November 2026. Table~\ref{tab:review} lists the CIPNFT findings addressed in version~1.1 and their disposition. Issue numbers refer to Sherlock's review; Sherlock's final report is forthcoming.
+Sherlock reviewed CIPNFT and GL1F between 16 and 26 November 2026~\cite{sherlock}. Table~\ref{tab:review} lists the CIPNFT findings addressed in version~1.1 and their disposition. Issue numbers refer to Sherlock's review; Sherlock's final report is forthcoming.
 
 \begin{table*}[t]
 \centering\small
@@ -696,7 +708,7 @@ Issue & Finding & Version 1.1 \\
 \section*{Revision History}
 \textbf{Version 1.0} (February 2026): first edition.
 
-\noindent\textbf{Version 1.1} (November 2026): delivery hash and sale nonce bind finalization to the verified delivery (Section~\ref{sec:binding}); withdrawal after delivery stated as a design boundary with an on-chain record (N4, Section~\ref{sec:withdraw}); Terms required from buyers and sellers (Sections~\ref{sec:offer}, \ref{sec:deliver}, 15.2); credited payouts and bounded payout gas (Section~\ref{sec:payouts}); ERC-721 surface clarified (Section~\ref{sec:transfers}); plain transfers rejected; security review (Section~\ref{sec:review}); planned seller-safe release mode (Section~\ref{sec:sellersafe}); Problem Statement, goal G4, P4, Sections 14.3 and 14.6 and the Conclusion revised accordingly; assignment arrows restored in Listing~1.
+\noindent\textbf{Version 1.1} (December 2026): delivery hash and sale nonce bind finalization to the verified delivery (Section~\ref{sec:binding}); withdrawal after delivery stated as a design boundary with an on-chain record (N4, Section~\ref{sec:withdraw}); Terms required from buyers and sellers (Sections~\ref{sec:offer}, \ref{sec:deliver}, 15.2); credited payouts and bounded payout gas (Section~\ref{sec:payouts}); ERC-721 surface clarified (Section~\ref{sec:transfers}); plain transfers rejected; security review (Section~\ref{sec:review}); planned seller-safe release mode (Section~\ref{sec:sellersafe}); Problem Statement, goal G4, P4, Sections 14.3 and 14.6 and the Conclusion revised accordingly; assignment arrows restored in Listing~1; hybrid envelopes (Section~\ref{sec:hybrid}) corrected to combine both shared secrets; links to the website, the source code and the companion paper; references completed and cited in the text.
 
 \section*{Disclaimer and Security Limitations}
 \textbf{Informational only; no advice.} This whitepaper is provided solely for informational, technical, and research purposes. Nothing herein constitutes legal, financial, investment, tax, regulatory, or security advice. You should obtain independent professional advice before acting on any information in this document.
@@ -727,29 +739,30 @@ This whitepaper synthesizes established cryptographic primitives and emerging De
 \setlength{\itemsep}{1pt}
 \bibitem{nakamoto} S.~Nakamoto. Bitcoin: A Peer-to-Peer Electronic Cash System, 2008.
 \bibitem{eip721} W.~Entriken, D.~Shirley, J.~Evans, N.~Sachs. EIP-721: Non-Fungible Token Standard, Ethereum Improvement Proposals, 2018. \url{https://eips.ethereum.org/EIPS/eip-721}.
-\bibitem{eip1193} Ethereum community. EIP-1193: Ethereum Provider JavaScript API, 2019. \url{https://eips.ethereum.org/EIPS/eip-1193}.
-\bibitem{eip6963} EIP authors. EIP-6963: Multi Injected Provider Discovery, 2023. \url{https://eips.ethereum.org/EIPS/eip-6963}.
+\bibitem{eip1193} F.~Vogelsteller, R.~Ghods, V.~Maia, M.~Garreau. EIP-1193: Ethereum Provider JavaScript API, Ethereum Improvement Proposals, 2018. \url{https://eips.ethereum.org/EIPS/eip-1193}.
+\bibitem{eip6963} P.~Gomes et al. EIP-6963: Multi Injected Provider Discovery, Ethereum Improvement Proposals, 2023. \url{https://eips.ethereum.org/EIPS/eip-6963}.
 \bibitem{rfc7748} A.~Langley, M.~Hamburg, S.~Turner. RFC 7748: Elliptic Curves for Security, IETF, 2016. \url{https://datatracker.ietf.org/doc/html/rfc7748}.
 \bibitem{rfc8439} Y.~Nir, A.~Langley. RFC 8439: ChaCha20 and Poly1305 for IETF Protocols, IETF, 2018. \url{https://www.rfc-editor.org/rfc/rfc8439.html}.
-\bibitem{xchacha} CFRG. draft-irtf-cfrg-xchacha: XChaCha: Extending the ChaCha20 Nonce, IETF Datatracker, Internet-Draft. \url{https://datatracker.ietf.org/doc/html/draft-irtf-cfrg-xchacha-03}.
+\bibitem{xchacha} S.~Arciszewski. XChaCha: eXtended-nonce ChaCha and AEAD\_XChaCha20\_Poly1305. Internet-Draft draft-irtf-cfrg-xchacha-03, IRTF CFRG, 2020. \url{https://datatracker.ietf.org/doc/html/draft-irtf-cfrg-xchacha-03}.
 \bibitem{sealed} Frank Denis et al. Libsodium Documentation: Sealed Boxes. \url{https://libsodium.gitbook.io/doc/public-key_cryptography/sealed_boxes}.
-\bibitem{fips202} National Institute of Standards and Technology. FIPS 202: SHA-3 Standard: Permutation-Based Hash and Extendable-Output Functions, 2015.
+\bibitem{fips202} NIST. FIPS 202: SHA-3 Standard: Permutation-Based Hash and Extendable-Output Functions, 2015. \url{https://csrc.nist.gov/pubs/fips/202/final}.
 \bibitem{fips203} NIST. FIPS 203: Module-Lattice-Based Key-Encapsulation Mechanism Standard (ML-KEM), 2024. \url{https://csrc.nist.gov/pubs/fips/203/final}.
 \bibitem{fips204} NIST. FIPS 204: Module-Lattice-Based Digital Signature Standard (ML-DSA), 2024. \url{https://csrc.nist.gov/pubs/fips/204/final}.
 \bibitem{fips205} NIST. FIPS 205: Stateless Hash-Based Digital Signature Standard (SLH-DSA), 2024. \url{https://csrc.nist.gov/pubs/fips/205/final}.
-\bibitem{kyber} J.~Bos, L.~Ducas, E.~Kiltz, T.~Lepoint, V.~Lyubashevsky, J.~Schanck, P.~Schwabe, G.~Seiler, D.~Stehl\'e. CRYSTALS--Kyber: A CCA-Secure Module-Lattice-Based KEM, 2018.
-\bibitem{dilithium} V.~Lyubashevsky, L.~Ducas, T.~Prest et al. CRYSTALS--Dilithium: Digital Signatures from Module Lattices, 2018.
-\bibitem{sphincs} D.~Bernstein, A.~H\"ulsing, S.~K\"olbl, et al. SPHINCS+: Submission to the NIST Post-Quantum Cryptography Project, 2019.
+\bibitem{kyber} J.~Bos, L.~Ducas, E.~Kiltz, T.~Lepoint, V.~Lyubashevsky, J.~Schanck, P.~Schwabe, G.~Seiler, D.~Stehl\'e. CRYSTALS--Kyber: A CCA-Secure Module-Lattice-Based KEM. IEEE European Symposium on Security and Privacy (EuroS\&P), 2018.
+\bibitem{dilithium} L.~Ducas, E.~Kiltz, T.~Lepoint, V.~Lyubashevsky, P.~Schwabe, G.~Seiler, D.~Stehl\'e. CRYSTALS-Dilithium: A Lattice-Based Digital Signature Scheme. IACR Transactions on Cryptographic Hardware and Embedded Systems, 2018(1):238--268.
+\bibitem{sphincs} D.~J.~Bernstein, A.~H\"ulsing, S.~K\"olbl, R.~Niederhagen, J.~Rijneveld, P.~Schwabe. The SPHINCS$^{+}$ Signature Framework. ACM Conference on Computer and Communications Security (CCS), 2019.
 \bibitem{shor} P.~W.~Shor. Algorithms for quantum computation: discrete logarithms and factoring. In Proceedings 35th Annual Symposium on Foundations of Computer Science, 1994.
 \bibitem{grover} L.~K.~Grover. A fast quantum mechanical algorithm for database search. In Proceedings of the 28th Annual ACM Symposium on Theory of Computing, 1996.
-\bibitem{blake2} J.-P.~Aumasson, S.~Neves, Z.~Wilcox-O'Hearn, C.~Winnerlein. BLAKE2: simpler, smaller, fast as MD5, 2013.
-\bibitem{desci1} F.~D\'iaz et al. Exploring the decentralized science ecosystem: insights on organizational structures, technology foundations, and funding mechanisms. Frontiers in Blockchain, 2025.
-\bibitem{desci2} A.~Authors. Decentralized science (DeSci): definition, shared values, and guiding principles. 2024.
-\bibitem{hidden} A.~Authors. Hidden Risks: The Centralization of NFT Metadata and Its Impact on Sustainability. arXiv:2408.13281, 2024.
-\bibitem{patent} H.~Li et al. Patent data access control and protection using blockchain technology. Scientific Reports, 2022.
-\bibitem{peters} A.~Peters. Blockchain-Based Intellectual Property Tokenization and Distributed Innovation Governance. 2025.
-\bibitem{hickey} G.~M.~Hickey et al. Web3 and the future of applied ecosystem governance. Advances in Ecological Research, 2023.
+\bibitem{blake2} J.-P.~Aumasson, S.~Neves, Z.~Wilcox-O'Hearn, C.~Winnerlein. BLAKE2: simpler, smaller, fast as MD5. Applied Cryptography and Network Security (ACNS), 2013.
+\bibitem{desci1} F.~D\'iaz, C.~Menchaca, L.~Weidener. Exploring the decentralized science ecosystem: insights on organizational structures, technologies, and funding. Frontiers in Blockchain 8:1524222, 2025. \url{https://doi.org/10.3389/fbloc.2025.1524222}.
+\bibitem{desci2} L.~Weidener, C.~Spreckelsen. Decentralized science (DeSci): definition, shared values, and guiding principles. Frontiers in Blockchain 7:1375763, 2024. \url{https://doi.org/10.3389/fbloc.2024.1375763}.
+\bibitem{hidden} H.~Salem, M.~Mazzara. Hidden Risks: The Centralization of NFT Metadata and What It Means for the Market. arXiv:2408.13281, 2024.
+\bibitem{patent} H.~Li, M.~Li. Patent data access control and protection using blockchain technology. Scientific Reports 12:2772, 2022. \url{https://doi.org/10.1038/s41598-022-05215-w}.
+\bibitem{peters} A.~Peters. Blockchain-Based Intellectual Property Tokenization and the Evolution of the Triple Helix: Towards Distributed Innovation Governance. Triple Helix, 2026. \url{https://doi.org/10.1163/21971927-bja10070}.
 \bibitem{sherlock} Sherlock. Security review of CIPNFT and GL1F (GenesisL1), 16--26 November 2026. Report forthcoming.
+\bibitem{pqcpaper} Decentralized Science Labs. CIPNFT: A Post-Quantum Ciphertext NFT Protocol. Version 1.1, December 2026 (version 1.0: February 2026). \url{https://cipnft.com/cipnft-pqc-paper.pdf}.
+\bibitem{repo} CIPNFT: contract, reference client, tests, deployment tools and paper sources. \url{https://github.com/GenesisL1/cipnft}.
 \end{thebibliography}
 
 \end{document}
