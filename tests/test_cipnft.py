@@ -553,3 +553,215 @@ class TestIssue25InterfacesAndTransfers(CipnftTestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class TestRandomizedInvariants(CipnftTestCase):
+    """Random sequences of user actions (seeded, reproducible). After every step:
+
+    - the contract balance equals accumulated fees + escrowed offers + credited payouts,
+    - the listing, offer and owner indexes agree with the per-token state,
+    - finalizeOffer succeeds exactly when the model says the delivery is still valid,
+    - a withdrawal is recorded as after delivery exactly when that delivery could have been finalized.
+    """
+
+    STEPS = 140
+    SEEDS = (1, 2, 3)
+
+    def run_sequence(self, seed):
+        import random
+
+        rng = random.Random(seed)
+        self.c = Chain()
+        self.cip = cip = self.c.cip
+        c = self.c
+        eoas = [c.seller, c.buyer, c.buyer2, c.stranger]
+        c.send(cip.functions.setFees(10**9, 10**15), c.admin)
+        for i, a in enumerate(eoas):
+            self.register_classic(a, 0x41 + i)
+            self.accept_tos(a)
+        vault = c.deploy(HELPER, [], sender=c.admin)
+        c.send(vault.functions.setup(cip.address, 1, b"\x77" * 32), c.admin)
+        buyers = eoas + [vault.address]
+        tokens = []
+        stats = {}
+
+        def ok(fn, sender, value=0):
+            try:
+                fn.call({"from": sender, "value": value})
+                return True
+            except Exception:
+                return False
+
+        def owner(t):
+            try:
+                return cip.functions.ownerOf(t).call()
+            except Exception:
+                return None
+
+        def listed():
+            return [cip.functions.listedTokenAt(i).call() for i in range(cip.functions.listedCount().call())]
+
+        def offers():
+            return [(t, cip.functions.offerBuyerAt(t, i).call()) for t in tokens for i in range(cip.functions.offerCount(t).call())]
+
+        def delivery(t, b):
+            return cip.functions.getDelivery(t, b).call()  # seller, deliveredAt, nonce, hash, envelope, viewWrap
+
+        def current(t, b):
+            seller, delivered_at, nonce = delivery(t, b)[:3]
+            return bool(delivered_at) and owner(t) == seller and nonce == cip.functions.saleNonce(t).call()
+
+        ops = (["mint"] * 2 + ["list"] * 3 + ["unlist"] + ["offer"] * 4 + ["cancel"] * 2 + ["deliver"] * 4 +
+               ["finalize"] * 4 + ["refund", "title", "burn", "erase", "fees", "vault_withdraw", "warp"])
+        for step in range(self.STEPS):
+            op = rng.choice(ops)
+            now = c.now()
+            done = False
+            if op == "mint" or not tokens:
+                op = "mint"
+                n = rng.randint(1, 300)
+                fee = cip.functions.mintFeeFor(n).call()
+                fn = cip.functions.mint("Capsule %d" % step, os.urandom(n + 40), bytes([0xA0 + step % 16]) * 80,
+                                        Web3.keccak(os.urandom(8)), b"", CLASSIC)
+                c.send(fn, rng.choice(eoas), value=fee + rng.choice([0, 0, 12345]))
+                tokens.append(len(tokens) + 1)
+                done = True
+            elif op in ("list", "unlist"):
+                t = rng.choice(tokens)
+                fn = cip.functions.setListing(t, op == "list", rng.choice([1, 2]) * ETH if op == "list" else 0)
+                if owner(t) and ok(fn, owner(t)):
+                    c.send(fn, owner(t))
+                    done = True
+            elif op == "offer" and listed():
+                t = rng.choice(listed())
+                b = rng.choice(buyers)
+                price = cip.functions.listings(t).call()[1]
+                expiry = now + rng.randint(1, 3) * DAY
+                fn, sender = ((vault.functions.offer(cip.address, t, expiry), c.admin) if b == vault.address
+                              else (cip.functions.createOffer(t, expiry), b))
+                if ok(fn, sender, price):
+                    c.send(fn, sender, value=price)
+                    done = True
+            elif op in ("cancel", "deliver", "finalize", "refund") and offers():
+                t, b = rng.choice(offers())
+                if op == "cancel":
+                    expect_record, dhash = current(t, b), delivery(t, b)[3]
+                    rc = (c.send(vault.functions.cancel(cip.address, t), c.admin) if b == vault.address
+                          else c.send(cip.functions.cancelOffer(t), b))
+                    recs = cip.events.OfferWithdrawnAfterDelivery().process_receipt(rc, errors=DISCARD)
+                    self.assertEqual(bool(recs), expect_record, f"seed {seed} step {step}: withdrawal record")
+                    if recs:
+                        self.assertEqual(recs[0]["args"]["deliveryHash"], dhash)
+                        stats["recorded"] = stats.get("recorded", 0) + 1
+                    done = True
+                elif op == "deliver":
+                    fn = cip.functions.deliverOffer(t, b, bytes([rng.randint(0, 255)]) * 80, rng.choice([b"", b"\xcc" * 72]))
+                    if owner(t) and ok(fn, owner(t)):
+                        c.send(fn, owner(t))
+                        done = True
+                elif op == "finalize" and b != vault.address and delivery(t, b)[1]:
+                    seller, _, nonce, dhash, env, vw = delivery(t, b)
+                    expiry = cip.functions.getOffer(t, b).call()[1]
+                    if abs(expiry - now) < 60:
+                        continue
+                    h = delivery_hash(c.chain_id, cip.address, t, b, seller, nonce, env, vw)
+                    self.assertEqual(h, dhash, f"seed {seed} step {step}: stored delivery hash")
+                    if rng.random() < 0.2:  # a client quoting the wrong delivery must always fail
+                        self.assertFalse(ok(cip.functions.finalizeOffer(t, Web3.keccak(h)), b))
+                    expect = expiry > now and current(t, b)
+                    self.assertEqual(ok(cip.functions.finalizeOffer(t, h), b), expect, f"seed {seed} step {step}: finalize")
+                    if expect:
+                        c.send(cip.functions.finalizeOffer(t, h), b)
+                        self.assertEqual(owner(t), b)
+                        done = True
+                elif op == "refund":
+                    expiry = cip.functions.getOffer(t, b).call()[1]
+                    if expiry >= now and rng.random() < 0.6:
+                        c.warp(expiry + 1)  # let this offer lapse
+                    fn = cip.functions.refundExpiredOffer(t, b)
+                    if ok(fn, c.stranger):
+                        c.send(fn, c.stranger)
+                        done = True
+            elif op == "title":
+                t = rng.choice(tokens)
+                if owner(t):
+                    c.send(cip.functions.setTitle(t, "Renamed %d" % step), owner(t))
+                    done = True
+            elif op == "burn" and rng.random() < 0.3:
+                t = rng.choice(tokens)
+                if owner(t):
+                    c.send(cip.functions.burn(t), owner(t))
+                    done = True
+            elif op == "erase" and rng.random() < 0.5:
+                t = rng.choice(tokens)
+                if owner(t):
+                    c.send(cip.functions.eraseTokenData(t, rng.choice([1, 3, 500])), owner(t))
+                    done = True
+            elif op == "fees":
+                fees = cip.functions.accumulatedFees().call()
+                if fees:
+                    c.send(cip.functions.withdrawFees(c.admin, rng.randint(1, fees)), c.admin)
+                    done = True
+            elif op == "vault_withdraw":
+                if cip.functions.pendingPayments(vault.address).call():
+                    c.send(vault.functions.withdraw(cip.address, c.admin), c.admin)
+                    done = True
+            elif op == "warp":
+                c.warp(now + rng.choice([3600, DAY, 2 * DAY]))
+                done = True
+            if done:
+                stats[op] = stats.get(op, 0) + 1
+            self.check_balance(seed, step, tokens, buyers)
+            if step % 10 == 9 or step == self.STEPS - 1:
+                self.check_indexes(seed, step, tokens, buyers)
+        return stats
+
+    def check_balance(self, seed, step, tokens, buyers):
+        cip, c = self.cip, self.c
+        escrow = 0
+        for t in tokens:  # escrow read through the offer index (checked against getOffer in check_indexes)
+            for i in range(cip.functions.offerCount(t).call()):
+                escrow += cip.functions.getOffer(t, cip.functions.offerBuyerAt(t, i).call()).call()[0]
+        pending = sum(cip.functions.pendingPayments(a).call() for a in buyers + [c.admin])
+        fees = cip.functions.accumulatedFees().call()
+        self.assertEqual(c.balance(cip.address), fees + escrow + pending, f"seed {seed} step {step}: balance")
+
+    def check_indexes(self, seed, step, tokens, buyers):
+        cip, c = self.cip, self.c
+        where = f"seed {seed} step {step}"
+
+        owners, listed = {}, set()
+        for t in tokens:
+            try:
+                owners[t] = cip.functions.ownerOf(t).call()
+            except Exception:
+                continue
+            if cip.functions.listings(t).call()[0]:
+                listed.add(t)
+        n = cip.functions.listedCount().call()
+        self.assertEqual({cip.functions.listedTokenAt(i).call() for i in range(n)}, listed, f"{where}: listed index")
+        self.assertEqual(n, len(listed))
+
+        for t in tokens:
+            with_offer = {b for b in buyers if cip.functions.getOffer(t, b).call()[1] != 0}
+            k = cip.functions.offerCount(t).call()
+            self.assertEqual({cip.functions.offerBuyerAt(t, i).call() for i in range(k)}, with_offer, f"{where}: offers of {t}")
+            self.assertEqual(k, len(with_offer))
+        for b in buyers:
+            offered = {t for t in tokens if cip.functions.getOffer(t, b).call()[1] != 0}
+            k = cip.functions.buyerOfferCount(b).call()
+            self.assertEqual({cip.functions.buyerOfferTokenAt(b, i).call() for i in range(k)}, offered, f"{where}: offers by {b}")
+            mine = {t for t, o in owners.items() if o == b}
+            k = cip.functions.ownedCount(b).call()
+            self.assertEqual(cip.functions.balanceOf(b).call(), k)
+            self.assertEqual({cip.functions.ownedTokenAt(b, i).call() for i in range(k)}, mine, f"{where}: owned by {b}")
+
+    def test_random_sequences_keep_invariants(self):
+        totals = {}
+        for seed in self.SEEDS:
+            with self.subTest(seed=seed):
+                for op, n in self.run_sequence(seed).items():
+                    totals[op] = totals.get(op, 0) + n
+        # the walk must actually reach the sale paths it is meant to check
+        for op in ("offer", "deliver", "finalize", "cancel", "recorded", "refund"):
+            self.assertGreater(totals.get(op, 0), 0, f"no successful '{op}' in the random walk: {totals}")
