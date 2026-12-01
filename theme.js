@@ -39,14 +39,17 @@
     return svg;
   }
 
+  // The visible label is the current theme, so the accessible name starts with it (WCAG 2.5.3)
+  // and says what the button does; a pressed state would contradict the changing label.
   function renderButton(button) {
     const theme = currentTheme();
+    const next = theme === "dark" ? "light" : "dark";
     const label = document.createElement("span");
     label.className = "theme-toggle-label";
     label.textContent = theme === "dark" ? "Dark" : "Light";
-    button.setAttribute("aria-label", "Dark theme");
-    button.setAttribute("aria-pressed", String(theme === "dark"));
-    button.title = "Switch to " + (theme === "dark" ? "light" : "dark") + " theme";
+    button.setAttribute("aria-label", label.textContent + " theme, switch to " + next);
+    button.removeAttribute("aria-pressed");
+    button.title = "Switch to " + next + " theme";
     button.replaceChildren(icon(theme), label);
   }
 

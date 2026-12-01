@@ -13,7 +13,6 @@
   <link rel="icon" href="./favicon.ico" sizes="any">
   <link rel="icon" href="./assets/icon.svg" type="image/svg+xml">
   <link rel="preload" href="./assets/fonts/ibm-plex-sans-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="preload" href="./assets/fonts/ibm-plex-serif-latin-500-normal.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="./style.css">
   <link rel="stylesheet" href="./platform.css">
   <link rel="stylesheet" href="./studio.css">
@@ -31,9 +30,10 @@
 <body class="platform-app">
   <div id="app-header"></div>
   <main id="main">
+    <h1 class="visually-hidden">Vault</h1>
     <div class="container vault">
       <nav class="rail" aria-label="Vault">
-        <h1 class="rail-title">Vault</h1>
+        <p class="rail-title">Vault</p>
         <a href="#overview" data-view="overview">Overview</a>
         <a href="#seal" data-view="seal">Seal a document</a>
         <a href="#capsules" data-view="capsules">Your capsules <span class="count" id="count-capsules" hidden></span></a>

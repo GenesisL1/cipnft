@@ -6,8 +6,13 @@
   const { h, $ } = U;
 
   const PAGE_SIZE = 12;
+  const SEARCH_LIMIT = 480;   // newest listings read when searching, filtering or sorting
   let page = 0;
   let visibleItems = [];
+  let lastRes = null;         // the page shown when no filter is active
+  let allItems = null;        // newest listings (up to SEARCH_LIMIT), read once on demand
+  let allLoading = null;
+  let renderSeq = 0;
   let myOffers = new Map();   // tokenId -> offer row of the connected account
 
   // ---------------------------------------------------------------------------------------------
@@ -34,6 +39,9 @@
     grid.replaceChildren(...U.skeletons(3));
     grid.style.display = "";
     visibleItems = [];
+    lastRes = null;
+    allItems = null;
+    allLoading = null;
     ["market-search", "market-mode", "market-sort"].forEach(id => $("#" + id).disabled = true);
     $("#filter-summary").textContent = "Reading public listings from GenesisL1…";
     let res;
@@ -63,21 +71,72 @@
       return;
     }
     visibleItems = res.items;
-    renderFiltered();
-    renderPager(res);
+    lastRes = res;
+    await renderFiltered();
   }
 
-  function renderFiltered() {
+  function filtersActive() {
+    return !!($("#market-search").value || "").trim() || $("#market-mode").value !== "all" || $("#market-sort").value !== "newest";
+  }
+
+  // Search, filters and sorting cover all listings (the newest SEARCH_LIMIT), not just one page.
+  async function loadAll() {
+    if (allItems) return allItems;
+    if (!allLoading) {
+      allLoading = (async () => {
+        const total = lastRes ? lastRes.total : 0;
+        if (total <= PAGE_SIZE) return visibleItems.slice();
+        const size = 48;
+        const pages = Math.ceil(Math.min(total, SEARCH_LIMIT) / size);
+        const out = [];
+        for (let p = 0; p < pages; p++) out.push(...(await C.getListedLatest(p, size)).items);
+        return out;
+      })();
+    }
+    try {
+      allItems = await allLoading;
+    } finally {
+      allLoading = null;
+    }
+    return allItems;
+  }
+
+  async function renderFiltered() {
+    const seq = ++renderSeq;
+    const grid = $("#market-grid");
+    const summary = $("#filter-summary");
+    if (!lastRes) return;
+    if (!filtersActive()) {
+      grid.style.display = "";
+      grid.replaceChildren(...visibleItems.map(card));
+      summary.textContent = "";
+      renderPager(lastRes);
+      return;
+    }
+    $("#market-pager").hidden = true;
+    let pool;
+    if (!allItems) summary.textContent = "Searching all listings…";
+    try {
+      pool = await loadAll();
+    } catch (e) {
+      if (seq !== renderSeq) return;
+      summary.textContent = `All listings could not be read (${C.fmtErr(e)}). Showing this page only.`;
+      pool = visibleItems;
+    }
+    if (seq !== renderSeq) return;
     const q = ($("#market-search").value || "").trim().toLowerCase();
     const mode = $("#market-mode").value;
     const sort = $("#market-sort").value;
-    const items = visibleItems.filter(cap => (!q || String(cap.title || "").toLowerCase().includes(q) || String(cap.tokenId).includes(q.replace(/^#/, ""))) && (mode === "all" || Number(cap.encMode) === Number(mode)));
-    if (sort === "price-low") items.sort((a,b) => a.priceWei < b.priceWei ? -1 : a.priceWei > b.priceWei ? 1 : 0);
-    if (sort === "price-high") items.sort((a,b) => a.priceWei > b.priceWei ? -1 : a.priceWei < b.priceWei ? 1 : 0);
-    const grid = $("#market-grid");
+    const items = pool.filter(cap => (!q || String(cap.title || "").toLowerCase().includes(q) || String(cap.tokenId).includes(q.replace(/^#/, ""))) && (mode === "all" || Number(cap.encMode) === Number(mode)));
+    if (sort === "price-low") items.sort((a, b) => a.priceWei < b.priceWei ? -1 : a.priceWei > b.priceWei ? 1 : 0);
+    if (sort === "price-high") items.sort((a, b) => a.priceWei > b.priceWei ? -1 : a.priceWei < b.priceWei ? 1 : 0);
     grid.style.display = items.length ? "" : "block";
-    grid.replaceChildren(...(items.length ? items.map(card) : [U.emptyState({title:"No matching capsules on this page",body:"Try another title or encryption mode, or browse another page."})]));
-    $("#filter-summary").textContent = q || mode !== "all" ? `${items.length} of ${visibleItems.length} capsules on this page` : "Filters and sorting apply to the current page.";
+    grid.replaceChildren(...(items.length ? items.map(card) : [U.emptyState({ title: "No matching capsules", level: 2, body: "Try another title, capsule number or encryption mode." })]));
+    if (pool !== visibleItems) {
+      const total = lastRes.total;
+      const covered = pool.length < total ? `the newest ${pool.length} of ${total} listed capsules` : (total === 1 ? "the 1 listed capsule" : `all ${total} listed capsules`);
+      summary.textContent = (q || mode !== "all") ? `${items.length} matching, from ${covered}.` : `Sorted across ${covered}.`;
+    }
   }
 
   function renderPager(res) {
@@ -235,7 +294,7 @@
         const ok = await U.confirmDialog({
           title: "Cancel this offer?",
           body: delivered
-            ? `You have received a delivery for this capsule. Cancelling returns your ${U.amountText(offer.amountWei, 18)} escrow, but if the delivered key is correct you remain bound by the Terms to pay for it, and the chain records the withdrawal.\n\nIf the delivered key does not work, cancelling is the right step.`
+            ? `You have received a delivery for this capsule. Cancelling returns your ${U.amountText(offer.amountWei, 18)} escrow. The delivery and your cancellation stay on-chain, and the Terms you accepted govern payment for a correct delivery.\n\nIf the delivered key does not work, cancelling is the right step.`
             : `Your ${U.amountText(offer.amountWei, 18)} escrow is returned to your wallet.`,
           okText: delivered ? "Cancel anyway" : "Cancel offer",
           cancelText: "Keep offer",

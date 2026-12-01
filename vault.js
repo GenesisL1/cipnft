@@ -831,7 +831,7 @@
     const ok = await U.confirmDialog({
       title: "Cancel this offer?",
       body: delivered
-        ? `You have received a delivery for this capsule. Cancelling returns your ${U.amountText(o.amountWei, 18)} escrow, but if the delivered key is correct you remain bound by the Terms to pay for it, and the chain records the withdrawal.\n\nIf the delivered key does not work, cancelling is the right step.`
+        ? `You have received a delivery for this capsule. Cancelling returns your ${U.amountText(o.amountWei, 18)} escrow. The delivery and your cancellation stay on-chain, and the Terms you accepted govern payment for a correct delivery.\n\nIf the delivered key does not work, cancelling is the right step.`
         : `Your ${U.amountText(o.amountWei, 18)} escrow is returned to your wallet.`,
       okText: delivered ? "Cancel anyway" : "Cancel offer",
       cancelText: "Keep offer",
@@ -956,7 +956,7 @@
       title: `Deliver the key of capsule #${o.tokenId}`,
       body: [
         h("p", { text: `The capsule key is re-encrypted to the buyer’s registered key and posted on-chain. The buyer checks it and then pays ${U.amountText(o.amountWei, 18)} from escrow.` }),
-        callout(null, "You are paid only when the buyer completes the purchase.", "Until then the buyer can withdraw. A buyer who withdraws after a correct delivery breaches the Terms, and the chain records it."),
+        callout(null, "You are paid only when the buyer completes the purchase.", "Until then the buyer can withdraw. The delivery and any withdrawal stay on-chain, and the accepted Terms govern payment for a correct delivery."),
         h("fieldset", { style: "border:0; padding:0; margin:0" }, h("legend", { class: "label", style: "margin-bottom:8px", text: "View key" }), choices),
         vkHost
       ],

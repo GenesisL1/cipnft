@@ -492,7 +492,7 @@
     headerTools = h("div", {class:"header-tools"});
     const header = h("header", {class:"site-header"}, h("div", {class:"container"},
       menuBtn,
-      h("a", {class:"brand",href:"./index.html","aria-label":"CIPNFT home"},h("span",{class:"brand-mark","aria-hidden":"true"}),"CIPNFT",h("span",{class:"studio-product-tag",text:"Workspace"})),
+      h("a", {class:"brand",href:"./index.html","aria-label":"CIPNFT Workspace, home"},h("span",{class:"brand-mark","aria-hidden":"true"}),"CIPNFT"," ",h("span",{class:"studio-product-tag",text:"Workspace"})),
       h("span",{class:"header-context",text:"Confidential research infrastructure"}),headerTools));
     noticeHost = h("div",{class:"notices"});
     const slot = $("#app-header");
@@ -535,7 +535,7 @@
         h("p",{text:"Ciphertext and transaction metadata are public on-chain. Protect your keys: lost keys can mean lost access, and disclosed content cannot be recalled."})),
       h("a",{class:"disclaimer-banner-link",href:"./disclaimer.html",text:"Read the disclaimer"}));
     return h("footer",{class:"site-footer"},h("div",{class:"container"},notice),h("div",{class:"container studio-footer"},
-      h("span",{text:"CIPNFT"}),h("span",{id:"footer-version",text:C.chainName()}),
+      h("span",{text:"CIPNFT"}),h("span",{id:"footer-version",text:C.chainName()}),h("span",{id:"footer-contract",class:"mono"}),
       h("nav",{"aria-label":"Footer"},h("a",{href:"./index.html",text:"About CIPNFT"}),h("a",{href:"./CIPNFT_on_GenesisL1_Whitepaper.pdf",text:"Documentation"}),h("a",{href:"https://github.com/GenesisL1/cipnft",target:"_blank",rel:"noopener noreferrer",text:"Source code"}),h("a",{href:"./terms.html",text:"Terms"}),h("a",{href:"./disclaimer.html",text:"Disclaimer"}))));
   }
 
@@ -572,6 +572,13 @@
     renderNotices();
     const v = $("#footer-version");
     if (v) v.textContent = C.state.contractVersion ? `${C.chainName()}, contract ${C.state.contractVersion === "1.0" ? "v1.0" : "v" + C.state.contractVersion}` : C.chainName();
+    const fc = $("#footer-contract");
+    if (fc && C.state.contractAddress) {
+      const url = C.explorerUrl("address", C.state.contractAddress);
+      fc.replaceChildren(url
+        ? h("a", { href: url, target: "_blank", rel: "noopener noreferrer", title: C.state.contractAddress, "aria-label": `${C.shortAddr(C.state.contractAddress)}: contract ${C.state.contractAddress} on the explorer`, text: C.shortAddr(C.state.contractAddress) })
+        : h("span", { title: C.state.contractAddress, text: C.shortAddr(C.state.contractAddress) }));
+    }
   }
 
   // A small popup menu. Arrow keys, Home and End move between items; Escape and Tab close it
@@ -641,18 +648,37 @@
         h("div", { class: "container" }, icon("alert"),
           h("span", { text: `Your wallet is on chain ${s.chainId}. CIPNFT runs on ${C.chainName()} (chain ${C.expectedChainId()}).` }), btn)));
     }
+    if (s.ready && !s.contractIsCurrent) {
+      const current = C.contractChoices().find(x => x.current);
+      const btn = h("button", { class: "btn btn-secondary btn-sm", type: "button", text: "Use the current contract" });
+      btn.addEventListener("click", () => C.selectContract(current.address));
+      noticeHost.append(h("div", { class: "notice-bar", dataset: { tone: "info" }, role: "status" },
+        h("div", { class: "container" }, icon("info"),
+          h("span", { text: `You are using an earlier CIPNFT contract: ${s.contractLabel}. Its capsules, offers, keys and Terms are separate from the current contract.` }), btn)));
+    }
   }
 
   function showNetworkDialog() {
     const s = C.state;
+    const choices = C.contractChoices();
+    const switcher = choices.length > 1 ? h("div", { class: "stack", style: "--gap:10px;margin-top:20px" },
+      h("h3", { class: "section-title", text: "Contracts" }),
+      h("p", { class: "small muted", text: "Each contract has its own capsules, offers, keys and Terms. Earlier contracts stay available for the capsules made there." }),
+      choices.map(x => {
+        const inUse = x.address.toLowerCase() === String(s.contractAddress || "").toLowerCase();
+        const row = h("div", { class: "cluster", style: "--gap:12px;justify-content:space-between" },
+          h("div", null, h("div", { text: x.label + (x.current ? " (current)" : "") }), addressView(x.address)),
+          inUse ? tag("In use", "ok") : h("button", { class: "btn btn-secondary btn-sm", type: "button", text: "Use this contract", on: { click: () => C.selectContract(x.address) } }));
+        return row;
+      })) : null;
     dialog({
       title: "Network",
-      body: h("dl", { class: "facts" },
+      body: [h("dl", { class: "facts" },
         h("dt", { text: "Network" }), h("dd", { text: `${C.chainName()} (chain ${C.expectedChainId() || s.readChainId || "?"})` }),
-        h("dt", { text: "Contract" }), h("dd", null, addressView(s.contractAddress)),
+        h("dt", { text: "Contract" }), h("dd", null, s.contractLabel && choices.length > 1 ? h("div", { text: s.contractLabel }) : null, addressView(s.contractAddress)),
         h("dt", { text: "Contract version" }), h("dd", { text: s.contractVersion ? (s.contractVersion === "1.0" ? "1.0 (first deployment)" : s.contractVersion) : "—" }),
         h("dt", { text: "Your wallet" }), h("dd", { text: s.address ? (C.isWrongChain() ? `Chain ${s.chainId} (wrong network)` : `Chain ${s.chainId}`) : "Not connected" }),
-        h("dt", { text: "Status" }), h("dd", { text: s.readError || (s.contractOk ? "Contract reachable" : "Checking…") })),
+        h("dt", { text: "Status" }), h("dd", { text: s.readError || (s.contractOk ? "Contract reachable" : "Checking…") })), switcher],
       actions: [{ label: "Close", tone: "secondary" }]
     });
   }

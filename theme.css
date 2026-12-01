@@ -68,7 +68,7 @@ html[data-theme] .product-front {
   color: var(--ink);
 }
 
-/* The switch uses the current mode as its visible label; pressed means dark. */
+/* The switch shows the current theme as its visible label. */
 .theme-toggle {
   appearance: none;
   display: inline-flex;
@@ -247,7 +247,7 @@ html[data-theme] .reveal-box,
 html[data-theme] .hexbox { background: var(--sheet-2); border-color: var(--rule); }
 html[data-theme] .terms-doc .terms-lede { background: var(--cobalt-tint); color: var(--ink-2); border-color: var(--cobalt); }
 html[data-theme="dark"] .select {
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8' fill='none'%3E%3Cpath d='m1 1 5 5 5-5' stroke='%23bdcde3' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E");
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8' fill='none'%3E%3Cpath d='m1 1 5 5 5-5' stroke='%23bdcde3' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E");
 }
 
 /* Semantic notices keep their green, amber and red meanings in dark appearance. */

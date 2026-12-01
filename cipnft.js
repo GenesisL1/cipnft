@@ -132,6 +132,8 @@
     ready: false,
     contractAddress: null,
     contractOk: null,          // false when no contract code at CONTRACT_ADDRESS on the RPC chain
+    contractIsCurrent: true,   // false while an earlier contract (config PREVIOUS_CONTRACTS) is in use
+    contractLabel: "",
     contractVersion: null,     // "1.1.0", or "1.0" for the first deployment
     readProvider: null,
     readContract: null,
@@ -486,17 +488,62 @@
   // ---------------------------------------------------------------------------------------------
   // Initialisation and public reads (over the RPC, so pages work without a wallet)
   // ---------------------------------------------------------------------------------------------
+  // Contracts the site can use: CONTRACT_ADDRESS (current) and earlier deployments listed in
+  // PREVIOUS_CONTRACTS, so capsules made there stay reachable. The choice is kept in this browser;
+  // a link with ?contract=0x... selects a listed contract.
+  const CONTRACT_CHOICE_KEY = "cipnft:contract";
+
+  function contractChoices() {
+    const c = cfg();
+    const list = [{ address: c.CONTRACT_ADDRESS, label: c.CONTRACT_LABEL || "Current contract", current: true }];
+    for (const p of (Array.isArray(c.PREVIOUS_CONTRACTS) ? c.PREVIOUS_CONTRACTS : [])) {
+      if (p && p.address) list.push({ address: p.address, label: p.label || "Previous contract", current: false });
+    }
+    const out = [];
+    for (const x of list) {
+      try { out.push({ address: ethers.getAddress(String(x.address)), label: String(x.label), current: x.current }); } catch (_) {
+        if (x.current) throw new Error("CONTRACT_ADDRESS in config.js is not a valid address.");
+      }
+    }
+    return out;
+  }
+
+  function _chosenContract(choices) {
+    const find = (a) => a ? choices.find(x => x.address.toLowerCase() === String(a).toLowerCase()) : null;
+    let fromUrl = null, stored = null;
+    try { fromUrl = find(new URLSearchParams(location.search).get("contract")); } catch (_) {}
+    if (fromUrl) {
+      try { if (fromUrl.current) localStorage.removeItem(CONTRACT_CHOICE_KEY); else localStorage.setItem(CONTRACT_CHOICE_KEY, fromUrl.address); } catch (_) {}
+      return fromUrl;
+    }
+    try { stored = find(localStorage.getItem(CONTRACT_CHOICE_KEY)); } catch (_) {}
+    return stored || choices[0];   // an unlisted address, in the link or stored, is ignored
+  }
+
+  // Switch contract and reload the page (all state is per contract).
+  function selectContract(address) {
+    const hit = contractChoices().find(x => x.address.toLowerCase() === String(address || "").toLowerCase());
+    if (!hit) throw coded("BAD_CONTRACT", "That contract is not listed in config.js.");
+    try { if (hit.current) localStorage.removeItem(CONTRACT_CHOICE_KEY); else localStorage.setItem(CONTRACT_CHOICE_KEY, hit.address); } catch (_) {}
+    const u = new URL(location.href);
+    if (u.searchParams.has("contract")) {
+      u.searchParams.delete("contract");
+      location.replace(u.toString());
+    } else {
+      location.reload();   // replacing with the same URL would only move to its #fragment
+    }
+  }
+
   async function init() {
     if (state.ready) return state;
-    const c = cfg();
+    cfg();
     if (!window.ethers) throw new Error("ethers did not load.");
     if (!window.sodium) throw new Error("libsodium did not load.");
     await sodium.ready;
-    try {
-      state.contractAddress = ethers.getAddress(String(c.CONTRACT_ADDRESS || ""));
-    } catch (_) {
-      throw new Error("CONTRACT_ADDRESS in config.js is not a valid address.");
-    }
+    const chosen = _chosenContract(contractChoices());
+    state.contractAddress = chosen.address;
+    state.contractIsCurrent = chosen.current;
+    state.contractLabel = chosen.label;
     if (state.contractAddress === ethers.ZeroAddress) state.contractOk = false;
     state.ready = true;
     return state;
@@ -1670,7 +1717,7 @@ Security notes:
     VIEW_WRAP_BYTES, MAX_PLAINTEXT, MAX_TITLE_BYTES, MAX_TITLE_WORDS,
 
     // config and formatting
-    nativeSymbol, chainName, expectedChainId, contractChainId, explorerUrl,
+    nativeSymbol, chainName, expectedChainId, contractChainId, explorerUrl, contractChoices, selectContract,
     shortAddr, shortHash, formatAmount, parseAmount, utf8Len, checkTitle, validateTitle, downloadText,
     nowSec, chainNowSec, fmtErr, revertName, isUserRejected,
 

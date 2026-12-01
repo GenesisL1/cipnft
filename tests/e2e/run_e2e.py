@@ -243,7 +243,7 @@ def scenario_v11(b, env):
         row = buyer.page.locator(".row").filter(has=buyer.page.locator(f"a[href='#open-{tid2}']"))
         row.get_by_role("button", name="Cancel offer").click()
         cd = buyer.dialog("Cancel this offer?")
-        check("remain bound by the Terms" in cd.inner_text(), "cancelling after a delivery shows the Terms warning")
+        check("the Terms you accepted govern payment for a correct delivery" in cd.inner_text(), "cancelling after a delivery shows the Terms note")
         cd.get_by_role("button", name="Cancel anyway").click()
         buyer.toast("Offer cancelled")
         logs = cip.events.OfferWithdrawnAfterDelivery().get_logs(from_block=0)
@@ -381,6 +381,61 @@ def scenario_v10(b, env):
         seller.close(); buyer.close()
 
 
+def scenario_switch(b, env):
+    print("Earlier contracts: switch to v1.0 and open a capsule made there", flush=True)
+    w3 = Web3(Web3.HTTPProvider(env.rpc_url))
+    v10 = w3.eth.contract(address=env.info["v10"], abi=ART["v10"]["abi"])
+    holder = env.accounts[7]          # bought a capsule on v1.0 in scenario_v10
+    tid = v10.functions.ownedTokenAt(holder, 0).call()
+    a = Actor(b, env, "v11", 7, "switcher", SHOTS, previous=["v10"])
+    p = a.page
+    short = lambda addr: addr[:6] + "…" + addr[-4:]
+    try:
+        a.goto("mint.html#capsules")
+        check(p.locator(".notice-bar").filter(has_text="earlier CIPNFT contract").count() == 0,
+              "current contract in use by default, no earlier-contract notice")
+        check(p.locator("#footer-contract").inner_text().strip() == short(env.info["v11"]), "footer shows the current contract")
+        p.locator("button.net").click()
+        d = a.dialog("Network")
+        check(d.get_by_text("v1.0 (first deployment)").count() >= 1, "network dialog lists the earlier contract")
+        with p.expect_navigation():
+            d.get_by_role("button", name="Use this contract").click()
+        p.wait_for_function("window.CIPNFT && window.CIPNFT.state.ready === true")
+        a.goto("mint.html#capsules")
+        check(p.locator(".notice-bar").filter(has_text="earlier CIPNFT contract").count() == 1, "notice while the earlier contract is in use")
+        check(p.locator("#footer-contract").inner_text().strip() == short(env.info["v10"]), "footer shows the earlier contract")
+        p.locator(f"article.capsule[data-token='{tid}']").wait_for()
+        check(True, "Vault lists the capsule owned on the earlier contract")
+        a.goto("mint.html#overview")
+        p.get_by_role("button", name="Create key").click()
+        dd = a.dialog("Back up your key")
+        with p.expect_download():
+            dd.get_by_role("button", name="Download backup").click()
+        dd.get_by_role("button", name="Done").click()
+        p.wait_for_timeout(500)
+        check(p.locator(".step[data-done='true']").count() >= 3,
+              "the same wallet signature recreates the key registered on the earlier contract")
+        open_own(a, tid, "v1.0 capsule contents")
+        a.shot("switch_v10_opened")
+        with p.expect_navigation():
+            p.locator(".notice-bar").get_by_role("button", name="Use the current contract").click()
+        p.wait_for_function("window.CIPNFT && window.CIPNFT.state.ready === true")
+        p.wait_for_timeout(400)
+        check(p.locator(".notice-bar").filter(has_text="earlier CIPNFT contract").count() == 0, "back on the current contract")
+        a.goto(f"mint.html?contract={env.info['v10']}#capsules")
+        check(p.locator(".notice-bar").filter(has_text="earlier CIPNFT contract").count() == 1, "a ?contract= link selects a listed earlier contract")
+        a.goto(f"mint.html?contract={env.accounts[3]}#capsules")
+        check(p.locator(".notice-bar").filter(has_text="earlier CIPNFT contract").count() == 1,
+              "an unlisted ?contract= value is ignored")
+        check(not a.js_errors, f"{a.name}: no uncaught page errors ({a.js_errors[:2]})")
+    except Exception:
+        try: a.shot("FAIL_switch")
+        except Exception: pass
+        raise
+    finally:
+        a.close()
+
+
 def scenario_old_client(b, env):
     print("Compatibility: capsule and key made by the previous client", flush=True)
     a = Actor(b, env, "v11", 8, "old-client", SHOTS)
@@ -418,7 +473,7 @@ def scenario_phone(b, env):
     try:
         seller.goto("dashboard.html")
         phone_view(seller, "home")
-        seller.page.get_by_role("button", name="Menu").click()
+        seller.page.get_by_role("button", name="Workspace navigation").click()
         seller.page.wait_for_timeout(200)
         phone_view(seller, "home_menu")
         seller.page.keyboard.press("Escape")
@@ -475,7 +530,7 @@ def scenario_phone(b, env):
 
 
 
-SCENARIOS = [scenario_v11, scenario_pqc, scenario_v10, scenario_old_client, scenario_phone]
+SCENARIOS = [scenario_v11, scenario_pqc, scenario_v10, scenario_switch, scenario_old_client, scenario_phone]
 
 
 def main():
@@ -497,7 +552,7 @@ def main():
             for sc in SCENARIOS:
                 if wanted and sc.__name__ not in wanted:
                     continue
-                if sc is scenario_v10 and not v10 or sc is scenario_old_client and not HAVE_OLD:
+                if sc in (scenario_v10, scenario_switch) and not v10 or sc is scenario_old_client and not HAVE_OLD:
                     skipped.append(sc.__name__)
                     continue
                 try:

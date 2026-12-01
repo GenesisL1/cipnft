@@ -147,9 +147,12 @@ class Env:
         self.rpc_url = f"http://127.0.0.1:{self.rpc_port}"
         self.base = f"http://127.0.0.1:{self.http_port}"
 
-    def config_js(self, version="v11"):
+    def config_js(self, version="v11", previous=None):
         cfg = {"CONTRACT_ADDRESS": self.info[version], "DEPLOYMENT_BLOCK": 0,
                "EXPECTED_CHAIN_ID": self.info["chainId"], "NATIVE_SYMBOL": "L1", "RPC_URL": self.rpc_url}
+        if previous:
+            cfg["CONTRACT_LABEL"] = "v1.1"
+            cfg["PREVIOUS_CONTRACTS"] = [{"address": self.info[p], "label": "v1.0 (first deployment)"} for p in previous]
         return "window.CIPNFT_CONFIG = " + json.dumps(cfg) + ";"
 
     def shim(self, current=0):
@@ -243,12 +246,12 @@ def browser():
 class Actor:
     """One user: a browser context with its own wallet account and local storage."""
 
-    def __init__(self, b, env, version, account, name, shots, mobile=False):
+    def __init__(self, b, env, version, account, name, shots, mobile=False, previous=None):
         self.env, self.name, self.version, self.shots = env, name, version, shots
         self.ctx = b.new_context(
             viewport={"width": 390, "height": 844} if mobile else {"width": 1360, "height": 900},
             device_scale_factor=2 if mobile else 1, is_mobile=mobile, has_touch=mobile, accept_downloads=True)
-        cfg = env.config_js(version)
+        cfg = env.config_js(version, previous)
         self.ctx.route("**/config.js", lambda r: r.fulfill(status=200, content_type="application/javascript", body=cfg))
         self.ctx.add_init_script(env.shim(current=account))
         self.ctx.set_default_timeout(60000)
@@ -302,7 +305,7 @@ OVERFLOW_JS = """(vw) => {
     const cs = getComputedStyle(el);
     if (cs.display === 'none' || cs.visibility === 'hidden' || el.closest('.toasts')) continue;
     const r = el.getBoundingClientRect();
-    if (!r.width || !r.height) continue;
+    if (!r.width || !r.height || (r.width <= 1 && r.height <= 1)) continue;   // empty or visually hidden
     if (r.right > vw + 0.5 || r.left < -0.5) {
       let p = el.parentElement, clipped = false;
       while (p && p !== document.body) {

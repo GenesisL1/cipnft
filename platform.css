@@ -1,11 +1,9 @@
 /* CIPNFT platform design system. */
-@font-face{font-family:"Inter Tight";font-style:normal;font-weight:300 900;font-display:swap;src:url("./assets/fonts/inter-tight-latin-variable.woff2") format("woff2")}
-@font-face{font-family:"Newsreader";font-style:italic;font-weight:300 500;font-display:swap;src:url("./assets/fonts/newsreader-latin-italic-variable.woff2") format("woff2")}
-:root{--paper:#fafbfc;--sheet:#fff;--sheet-2:#f3f5f7;--ink:#243138;--ink-2:#53616a;--ink-3:#66747e;--rule:#dfe5e9;--rule-2:#cbd4da;--cobalt:#293d47;--cobalt-ink:#425a67;--cobalt-tint:#edf1f4;--rose:#9b617f;--rose-light:#f3ebf0;--blue:#7993a8;--font-sans:"Inter Tight",Arial,sans-serif;--font-serif:"Inter Tight",Arial,sans-serif;--header-h:86px;--page-pad:clamp(22px,5vw,76px);--max:1360px;--r-s:5px;--r-m:10px;--r-l:12px;--lift:0 12px 40px -28px #24394740;--focus-ring:0 0 0 3px #9b617f30}
+:root{--paper:#fafbfc;--sheet:#fff;--sheet-2:#f3f5f7;--ink:#243138;--ink-2:#53616a;--ink-3:#66747e;--rule:#dfe5e9;--rule-2:#cbd4da;--cobalt:#293d47;--cobalt-ink:#425a67;--cobalt-tint:#edf1f4;--rose:#9b617f;--rose-light:#f3ebf0;--blue:#7993a8;--font-sans:"IBM Plex Sans",system-ui,sans-serif;--font-serif:"IBM Plex Sans",system-ui,sans-serif;--header-h:86px;--page-pad:clamp(22px,5vw,76px);--max:1360px;--r-s:5px;--r-m:10px;--r-l:12px;--lift:0 12px 40px -28px #24394740;--focus-ring:0 0 0 3px #9b617f30}
 html{scroll-behavior:smooth;scroll-padding-top:110px}
 body{font-size:16px;line-height:1.6;letter-spacing:.002em}
 h1,h2,h3,h4{font-family:var(--font-sans);font-weight:400;letter-spacing:-.035em;text-wrap:balance}
-em{font-family:"Newsreader",Georgia,serif;font-weight:300;color:var(--rose);letter-spacing:-.03em}
+em{font-family:inherit;font-weight:300;color:var(--rose);letter-spacing:-.03em}
 a{color:inherit}a:hover{color:var(--rose)}
 .btn{font-size:15px;min-height:44px;padding-inline:20px;letter-spacing:.005em;border-radius:4px;transition:background .2s,box-shadow .2s,transform .2s}
 .btn-primary{background:var(--ink)}.btn-primary:hover{background:#425a67;transform:translateY(-2px);box-shadow:0 7px 20px -10px #24313880}
