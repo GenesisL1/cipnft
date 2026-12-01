@@ -6,7 +6,9 @@
   <title>Marketplace · CIPNFT</title>
   <meta name="description" content="Sealed research and intellectual property listed for sale on GenesisL1. Titles, sizes and prices are public; contents open only for the buyer.">
   <link rel="canonical" href="https://cipnft.com/marketplace.html">
-  <meta name="theme-color" content="#F2F4F0">
+  <meta name="theme-color" content="#ffffff">
+  <meta name="color-scheme" content="light dark">
+  <script src="./theme-init.js"></script>
   <link rel="icon" href="./favicon.ico" sizes="any">
   <link rel="icon" href="./assets/icon.svg" type="image/svg+xml">
   <meta property="og:type" content="website">
@@ -15,11 +17,17 @@
   <meta property="og:description" content="Sealed research listed for sale on GenesisL1. Buyers pay only after they have opened what they bought.">
   <meta property="og:url" content="https://cipnft.com/marketplace.html">
   <meta property="og:image" content="https://cipnft.com/og/cipnft-preview.png">
-  <meta property="og:image:alt" content="CIPNFT: put research on-chain without revealing it. An example capsule with its title and price public and its contents sealed.">
+  <meta property="og:image:alt" content="CIPNFT research workspace with a white dashboard, vault controls, and live marketplace.">
   <meta name="twitter:card" content="summary_large_image">
   <link rel="preload" href="./assets/fonts/ibm-plex-sans-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="./assets/fonts/ibm-plex-serif-latin-500-normal.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="./style.css">
+  <link rel="stylesheet" href="./platform.css">
+  <link rel="stylesheet" href="./studio.css">
+  <link rel="stylesheet" href="./readability.css">
+  <link rel="stylesheet" href="./contrast.css">
+  <link rel="stylesheet" href="./theme.css">
+  <script defer src="./theme.js"></script>
   <script defer src="./vendor/ethers.umd.min.js"></script>
   <script defer src="./vendor/sodium.js"></script>
   <script defer src="./config.js"></script>
@@ -27,23 +35,24 @@
   <script defer src="./ui.js"></script>
   <script defer src="./market.js"></script>
 </head>
-<body>
+<body class="platform-app">
   <div id="app-header"></div>
   <main id="main">
     <div class="container">
       <header class="page-head page-head-row">
         <div>
-          <h1>Marketplace</h1>
-          <p class="lead">Capsules listed for sale. Titles, sizes and prices are public; the contents open only for the buyer, once the seller has delivered the key.</p>
+          <div class="breadcrumb">Workspace <span>/</span> Marketplace</div><h1>Research marketplace</h1>
+          <p class="lead">Browse sealed research on GenesisL1. Filter public metadata and inspect capsules before making an offer.</p>
         </div>
-        <p class="muted nums" id="market-count" aria-live="polite"></p>
+        <p class="muted nums" id="market-count" aria-live="polite">Reading listings…</p>
       </header>
+      <div class="market-toolbar"><label class="search-field"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg><span class="visually-hidden">Search titles or capsule numbers on this page</span><input id="market-search" type="search" placeholder="Search titles or capsule numbers"></label><label><span class="visually-hidden">Encryption mode</span><select id="market-mode" class="select"><option value="all">All modes</option><option value="1">Post-quantum</option><option value="0">Classic</option></select></label><label><span class="visually-hidden">Sort listings</span><select id="market-sort" class="select"><option value="newest">Newest first</option><option value="price-low">Price: low to high</option><option value="price-high">Price: high to low</option></select></label><button id="market-refresh" class="btn btn-secondary" type="button">Refresh</button></div><p id="filter-summary" class="source-note" aria-live="polite"></p>
       <section aria-label="Listed capsules">
-        <div class="capsule-grid" id="market-grid"></div>
+        <div class="capsule-grid" id="market-grid"><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div></div>
         <nav class="pager" id="market-pager" aria-label="Pages" hidden></nav>
       </section>
     </div>
-    <div style="height:80px"></div>
+    <div class="container market-guidance"><span class="guidance-icon" data-icon="shield"></span><div><h2>Verify before you finalize</h2><p>A capsule’s title, owner and price are public. Its contents stay encrypted. The buyer’s browser verifies the delivered key before the buyer finalizes payment.</p></div><a href="./index.html#exchange">How exchanges work</a></div>
   </main>
   <div id="app-footer"></div>
   <noscript><p class="container">CIPNFT runs in your browser and needs JavaScript.</p></noscript>

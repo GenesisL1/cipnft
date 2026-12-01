@@ -3,28 +3,30 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>CIPNFT: put research on-chain without revealing it</title>
-  <meta name="description" content="CIPNFT seals research and intellectual property in your browser and stores the sealed copy on GenesisL1. Only the owner can open it, and a buyer's payment is released only after the buyer has opened it. Optional post-quantum (ML-KEM-768) key envelopes.">
+  <title>CIPNFT — The confidential research portal</title>
+  <meta name="description" content="CIPNFT seals research and intellectual property in your browser and stores the sealed copy on GenesisL1. Content opens with the appropriate key; buyers check delivery before finalizing an exchange. Optional post-quantum (ML-KEM-768) key envelopes.">
   <link rel="canonical" href="https://cipnft.com/">
   <meta name="author" content="Decentralized Science Labs">
   <meta name="robots" content="index, follow, max-image-preview:large">
-  <meta name="theme-color" content="#F2F4F0">
+  <meta name="theme-color" content="#ffffff">
+  <meta name="color-scheme" content="light dark">
+  <script src="./theme-init.js"></script>
   <link rel="icon" href="./favicon.ico" sizes="any">
   <link rel="icon" href="./assets/icon.svg" type="image/svg+xml">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="CIPNFT">
-  <meta property="og:title" content="CIPNFT: put research on-chain without revealing it">
-  <meta property="og:description" content="Sealed in your browser, kept on GenesisL1, opened only by its owner. Buyers pay only after they have opened what they bought.">
+  <meta property="og:title" content="CIPNFT — The confidential research portal">
+  <meta property="og:description" content="Research sealed in your browser and recorded on GenesisL1, with key-based access and escrowed exchanges.">
   <meta property="og:url" content="https://cipnft.com/">
   <meta property="og:image" content="https://cipnft.com/og/cipnft-preview.png">
-  <meta property="og:image:alt" content="CIPNFT: put research on-chain without revealing it. An example capsule with its title and price public and its contents sealed.">
+  <meta property="og:image:alt" content="CIPNFT confidential research capsules and the research dashboard.">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="CIPNFT: put research on-chain without revealing it">
-  <meta name="twitter:description" content="Sealed in your browser, kept on GenesisL1, opened only by its owner.">
+  <meta name="twitter:title" content="CIPNFT — The confidential research portal">
+  <meta name="twitter:description" content="Research sealed in your browser and recorded on GenesisL1, with key-based access.">
   <meta name="twitter:image" content="https://cipnft.com/og/cipnft-preview.png">
-  <meta name="twitter:image:alt" content="CIPNFT: put research on-chain without revealing it. An example capsule with its title and price public and its contents sealed.">
+  <meta name="twitter:image:alt" content="CIPNFT confidential research capsules and the research dashboard.">
   <script type="application/ld+json">
   {
     "@context": "https://schema.org",
@@ -33,94 +35,108 @@
     "applicationCategory": "BlockchainApplication",
     "operatingSystem": "Web",
     "url": "https://cipnft.com/",
-    "description": "Browser-only protocol for sealing research and intellectual property as encrypted, fully on-chain records on GenesisL1, with escrowed sales that release payment only after the buyer has verified the delivered key, and optional post-quantum key envelopes.",
+    "description": "Browser-only tools for sealing research and intellectual property as encrypted on-chain records on GenesisL1, with key-based access, escrowed exchanges and optional post-quantum key envelopes.",
     "license": "https://opensource.org/license/mit/",
     "publisher": { "@type": "Organization", "name": "Decentralized Science Labs" }
   }
   </script>
   <link rel="preload" href="./assets/fonts/ibm-plex-sans-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="preload" href="./assets/fonts/ibm-plex-serif-latin-500-normal.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="./style.css">
-  <script defer src="./vendor/ethers.umd.min.js"></script>
-  <script defer src="./vendor/sodium.js"></script>
-  <script defer src="./config.js"></script>
-  <script defer src="./cipnft.js"></script>
-  <script defer src="./ui.js"></script>
-  <script defer src="./home.js"></script>
+  <link rel="stylesheet" href="./platform.css">
+  <link rel="stylesheet" href="./studio.css">
+  <link rel="stylesheet" href="./readability.css">
+  <link rel="stylesheet" href="./contrast.css">
+  <link rel="stylesheet" href="./front.css">
+  <link rel="stylesheet" href="./theme.css">
+  <script defer src="./theme.js"></script>
+  <script defer src="./front.js"></script>
 </head>
-<body>
-  <div id="app-header"></div>
-  <main id="main">
-    <section class="hero" aria-labelledby="hero-title">
-      <div class="container hero-grid">
-        <div>
-          <h1 id="hero-title">Put research on-chain without revealing it.</h1>
-          <p class="lead">CIPNFT seals your notes, data or method in this browser and stores the sealed copy on GenesisL1. Anyone can see that it exists, who owns it and when it was made. Only the owner can open it, and a buyer’s payment is released only after the buyer has opened it.</p>
-          <div class="hero-cta">
-            <a class="btn btn-primary btn-lg" href="./mint.html#seal">Seal a document</a>
-            <a class="btn btn-secondary btn-lg" href="./marketplace.html">Browse the marketplace</a>
-          </div>
-          <p class="hero-proof" id="hero-proof"></p>
+<body class="product-front portal-front">
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="portal-header">
+  <div class="portal-container">
+    <a class="brand" href="./index.html" aria-label="CIPNFT home"><span class="brand-mark" aria-hidden="true"></span>CIPNFT</a>
+    <span class="portal-header-caption">Confidential research platform</span>
+    <nav class="portal-desktop-nav" aria-label="Main navigation">
+      <a href="#product">Platform</a><a href="#protocol">Protocol</a><a href="./CIPNFT_on_GenesisL1_Whitepaper.pdf">Documentation</a>
+    </nav>
+    <a class="btn btn-primary portal-header-cta" href="./dashboard.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/></svg><span>Dashboard</span></a>
+    <details class="front-mobile-nav"><summary aria-label="Main navigation"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></summary><nav aria-label="Mobile navigation">
+      <a href="./dashboard.html">Dashboard</a><a href="./marketplace.html">Marketplace</a><a href="./mint.html">My vault</a><a href="#protocol">Protocol</a><a href="./CIPNFT_on_GenesisL1_Whitepaper.pdf">Documentation</a>
+    </nav></details>
+  </div>
+</header>
+<main id="main">
+  <div class="portal-container portal-shell">
+    <aside class="portal-sidebar" aria-label="Portal navigation">
+      <div class="portal-sidebar-title">Research portal</div>
+      <nav aria-label="Workspace"><a href="./index.html" class="is-active" aria-current="page"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 10 9-7 9 7M5 9v12h14V9M9 21v-7h6v7"/></svg><span>Overview</span></a>
+<a href="./dashboard.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/></svg><span>Dashboard</span></a>
+<a href="./marketplace.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6l8-3 8 5-2 11-11 2L4 6ZM4 6l14 13M12 3 7 21M20 8 4 6M7 21 20 8"/></svg><span>Marketplace</span></a>
+<a href="./mint.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/><circle cx="12" cy="12" r="4"/><path d="M12 8v8M8 12h8"/></svg><span>My vault</span></a></nav>
+      <div class="portal-sidebar-title portal-sidebar-resources">Resources</div>
+      <nav aria-label="Research resources"><a href="./CIPNFT_on_GenesisL1_Whitepaper.pdf"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5c-3-2-6-2-9-1v15c3-1 6-1 9 1 3-2 6-2 9-1V4c-3-1-6-1-9 1ZM12 5v15"/></svg><span>Whitepaper</span></a><a href="./cipnft-pqc-paper.pdf"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 5 6v5c0 4 3 8 7 10 4-2 7-6 7-10V6zM9 12l2 2 4-4"/></svg><span>Encryption design</span></a><a href="./terms.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-2 2M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l2-2"/></svg><span>Exchange terms</span></a></nav>
+      <div class="portal-sidebar-note"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 11h12v10H6zM8 11V7a4 4 0 0 1 8 0v4M12 15v2"/></svg><strong>Private by design</strong><p>Your document is encrypted on your device.</p></div>
+    </aside>
+    <div class="portal-content">
+      <div class="portal-page-heading"><div><p class="portal-breadcrumb">CIPNFT / Research portal</p><h2>Overview</h2></div><a class="portal-chain" href="https://gl1x.com" target="_blank" rel="noopener noreferrer">GenesisL1<span>Scientific infrastructure</span></a></div>
+      <nav class="portal-mobile-tabs" aria-label="Portal sections"><a href="./index.html" class="is-active" aria-current="page"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 10 9-7 9 7M5 9v12h14V9M9 21v-7h6v7"/></svg><span>Overview</span></a>
+<a href="./dashboard.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/></svg><span>Dashboard</span></a>
+<a href="./marketplace.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6l8-3 8 5-2 11-11 2L4 6ZM4 6l14 13M12 3 7 21M20 8 4 6M7 21 20 8"/></svg><span>Marketplace</span></a>
+<a href="./mint.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/><circle cx="12" cy="12" r="4"/><path d="M12 8v8M8 12h8"/></svg><span>My vault</span></a></nav>
+      <section class="portal-hero" aria-labelledby="hero-title">
+        <div class="portal-hero-copy"><p class="portal-eyebrow">A workspace for confidential knowledge</p>
+          <h1 id="hero-title">Your research.<br><span>Protected. Connected.</span></h1>
+          <p class="portal-lead">Protect your research, establish provenance, and exchange access — in one workspace built for scientific knowledge.</p>
+          <div class="portal-hero-actions"><a class="btn btn-primary" href="./dashboard.html">Enter your workspace</a><a class="portal-text-link" href="./marketplace.html">Explore the marketplace</a></div>
+          <div class="portal-assurance"><span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 11h12v10H6zM8 11V7a4 4 0 0 1 8 0v4M12 15v2"/></svg>Local encryption</span><span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-2 2M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l2-2"/></svg>On-chain provenance</span></div>
         </div>
-        <figure class="specimen" id="specimen" aria-label="A capsule as it appears on-chain">
-          <div class="skeleton" aria-hidden="true"></div>
+        <figure class="portal-art">
+          <div class="portal-art-top"><span>Knowledge, encapsulated</span><span class="portal-art-chip">CIPNFT</span></div>
+          <div class="portal-art-grid" aria-hidden="true"></div><img src="./assets/research-capsule.svg" width="720" height="650" alt="A scientific manuscript protected inside a translucent research capsule" fetchpriority="high">
+          <figcaption><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 5 6v5c0 4 3 8 7 10 4-2 7-6 7-10V6zM9 12l2 2 4-4"/></svg><div><strong>Private contents. Public provenance.</strong><span>Encrypted in your browser. Recorded on GenesisL1.</span></div></figcaption>
         </figure>
+      </section>
+      <section class="portal-entry-section" id="product" aria-labelledby="entry-title">
+        <div class="portal-section-head"><h2 id="entry-title">Your platform, at a glance.</h2><p>Choose where to begin.</p></div>
+        <div class="portal-entries"><a class="portal-entry entry-dashboard" href="./dashboard.html">
+  <div class="portal-entry-top"><span class="portal-entry-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/></svg></span><span class="portal-entry-tag">Workspace</span></div>
+  <h3>Research dashboard</h3><p>Browse public listings and get your workspace ready.</p>
+  <div class="portal-entry-bottom"><strong>Open dashboard</strong><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></div>
+</a><a class="portal-entry entry-seal" href="./mint.html#seal">
+  <div class="portal-entry-top"><span class="portal-entry-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 3h7l5 5v13H7zM14 3v5h5M10 13h6M10 17h4"/></svg></span><span class="portal-entry-tag">Create</span></div>
+  <h3>Seal your research</h3><p>Encrypt a document locally and give it an on-chain record.</p>
+  <div class="portal-entry-bottom"><strong>Create a capsule</strong><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></div>
+</a><a class="portal-entry entry-market" href="./marketplace.html">
+  <div class="portal-entry-top"><span class="portal-entry-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6l8-3 8 5-2 11-11 2L4 6ZM4 6l14 13M12 3 7 21M20 8 4 6M7 21 20 8"/></svg></span><span class="portal-entry-tag">Discover</span></div>
+  <h3>Explore the marketplace</h3><p>Find research capsules and inspect their public details.</p>
+  <div class="portal-entry-bottom"><strong>Browse capsules</strong><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></div>
+</a><a class="portal-entry entry-vault" href="./mint.html">
+  <div class="portal-entry-top"><span class="portal-entry-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/><circle cx="12" cy="12" r="4"/><path d="M12 8v8M8 12h8"/></svg></span><span class="portal-entry-tag">Manage</span></div>
+  <h3>Your personal vault</h3><p>Open capsules, manage access keys, and follow your deals.</p>
+  <div class="portal-entry-bottom"><strong>Open your vault</strong><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></div>
+</a></div>
+      </section>
+      <section class="portal-protocol" id="protocol" aria-labelledby="protocol-title">
+        <div class="portal-protocol-copy"><p class="portal-eyebrow">How CIPNFT works</p><h2 id="protocol-title">A public record.<br> A private body.</h2><p>Seal a document in your browser. Store the encrypted capsule on GenesisL1. Share or exchange access through its content key.</p><a class="portal-text-link" href="./CIPNFT_on_GenesisL1_Whitepaper.pdf">Read the protocol</a></div>
+        <div class="portal-protocol-steps">
+          <div><span class="portal-step-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 11h12v10H6zM8 11V7a4 4 0 0 1 8 0v4M12 15v2"/></svg></span><div><h3>Encrypt locally</h3><p>The document is sealed on your device.</p></div></div>
+          <div><span class="portal-step-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-2 2M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l2-2"/></svg></span><div><h3>Record on-chain</h3><p>Ciphertext and ownership live on GenesisL1.</p></div></div>
+          <div><span class="portal-step-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 5 6v5c0 4 3 8 7 10 4-2 7-6 7-10V6zM9 12l2 2 4-4"/></svg></span><div><h3>Verify before transfer</h3><p>The buyer checks delivery before finalizing.</p></div></div>
+        </div>
+      </section>
+      <div class="portal-detail-grid">
+        <details class="portal-details" id="security"><summary><span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 5 6v5c0 4 3 8 7 10 4-2 7-6 7-10V6zM9 12l2 2 4-4"/></svg>What protects my research?</span><span class="portal-detail-plus" aria-hidden="true">+</span></summary><div><p>XChaCha20-Poly1305 encrypts the document. X25519 or optional post-quantum ML-KEM-768 envelopes protect the content key. Keep a private backup of your encryption keys; prior recipients may retain content they have already opened.</p><a href="./cipnft-pqc-paper.pdf">Read the encryption design</a></div></details>
+        <details class="portal-details" id="exchange"><summary><span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-2 2M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l2-2"/></svg>How does an exchange work?</span><span class="portal-detail-plus" aria-hidden="true">+</span></summary><div><p>The buyer places an offer in escrow. The seller delivers the content key, and the buyer’s browser verifies it before the buyer finalizes. Payment and capsule ownership transfer together. The buyer can withdraw until finalization; withdrawing after a correct delivery breaches the accepted Terms.</p><a href="./terms.html">Read the exchange terms</a></div></details>
       </div>
-    </section>
-
-    <section class="band" aria-labelledby="sale-title">
-      <div class="container">
-        <div class="band-head">
-          <h2 id="sale-title">How a sale works</h2>
-          <p>The buyer checks the delivery before any money moves, and the seller is paid in the same transaction that hands over the capsule.</p>
-        </div>
-        <ol class="sale-steps">
-          <li><span class="who">Buyer</span><h3>Makes an offer</h3><p>The asking price goes into escrow in the contract. Nothing is revealed yet.</p></li>
-          <li><span class="who">Seller</span><h3>Delivers the key</h3><p>The capsule key is re-encrypted to the buyer’s registered key and posted on-chain. No money moves.</p></li>
-          <li><span class="who">Buyer’s browser</span><h3>Checks the delivery</h3><p>It opens the capsule and compares the key with the commitment recorded when the capsule was sealed.</p></li>
-          <li><span class="who">Buyer</span><h3>Completes the purchase</h3><p>Payment covers exactly the delivery that was checked. Capsule and key change hands together.</p></li>
-        </ol>
-        <div class="callout sale-note">
-          <p><strong>Until the purchase is complete, the buyer can withdraw the offer.</strong> The contract cannot tell a working key from a faulty one, so it never forces payment. A buyer who withdraws after a correct delivery breaches the Terms both parties accepted, and the chain keeps a record of the delivery and the withdrawal. <a href="./terms.html">Read the Terms</a></p>
-        </div>
-      </div>
-    </section>
-
-    <section class="band" aria-labelledby="ledger-title">
-      <div class="container ledger">
-        <div>
-          <h2 id="ledger-title">What is public, and what stays sealed</h2>
-          <p class="lead" style="margin-top:16px">A capsule is a public record with a sealed body. The record shows the work exists and who holds it. The body opens only with the owner’s key, or with a view key the owner chooses to share.</p>
-        </div>
-        <div class="ledger-sheet">
-          <div class="ledger-part">
-            <h3>Public on GenesisL1</h3>
-            <ul id="ledger-public"></ul>
-          </div>
-          <div class="capsule-seal" aria-hidden="true"></div>
-          <div class="ledger-part">
-            <h3>Sealed</h3>
-            <ul id="ledger-sealed"></ul>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <section class="band" aria-labelledby="trust-title">
-      <div class="container">
-        <div class="band-head">
-          <h2 id="trust-title">Made to stay confidential</h2>
-          <p>Encryption happens on your device with open-source libraries: libsodium, and an ML-KEM-768 implementation for post-quantum keys. Nothing you seal leaves your device in readable form.</p>
-        </div>
-        <div class="trust-grid">
-          <div><h3>Ciphertext on-chain</h3><p>The sealed content lives in contract state, not on a server, and stays available for as long as GenesisL1 does.</p></div>
-          <div><h3>Post-quantum envelopes</h3><p>Choose ML-KEM-768 (NIST FIPS 203) key envelopes for work that must stay confidential for decades.</p></div>
-          <div><h3>Open and documented</h3><p id="trust-review">The contract and this site are open source, and the protocol is specified in the <a href="./CIPNFT_on_GenesisL1_Whitepaper.pdf">whitepaper</a>.</p></div>
-        </div>
-      </div>
-    </section>
-  </main>
-  <div id="app-footer"></div>
-  <noscript><p class="container">CIPNFT runs in your browser and needs JavaScript.</p></noscript>
+    <div class="portal-content-notice"><aside class="disclaimer-banner" aria-label="Important information before using CIPNFT">
+  <span class="disclaimer-banner-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 5 6v5c0 4 3 8 7 10 4-2 7-6 7-10V6zM12 8v5M12 16h.01"/></svg></span>
+  <div class="disclaimer-banner-copy"><strong>Understand what stays private — and what does not.</strong><p>Ciphertext and transaction metadata are public on-chain. Protect your keys: lost keys can mean lost access, and disclosed content cannot be recalled.</p></div>
+  <a class="disclaimer-banner-link" href="./disclaimer.html">Read the disclaimer</a>
+</aside></div>
+    </div>
+  </div>
+</main>
+<footer class="portal-footer"><div class="portal-container"><span>CIPNFT · Confidential research, connected.</span><nav aria-label="Footer"><a href="https://github.com/GenesisL1/cipnft" target="_blank" rel="noopener noreferrer">Source code</a><a href="./CIPNFT_on_GenesisL1_Whitepaper.pdf">Whitepaper</a><a href="./terms.html">Terms</a><a href="./disclaimer.html">Disclaimer</a></nav></div></footer>
 </body>
 </html>

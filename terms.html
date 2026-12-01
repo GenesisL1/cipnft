@@ -6,12 +6,20 @@
   <title>Terms · CIPNFT</title>
   <meta name="description" content="The CIPNFT Terms, stored and versioned on GenesisL1. They bind the buyer and the seller in every sale.">
   <link rel="canonical" href="https://cipnft.com/terms.html">
-  <meta name="theme-color" content="#F2F4F0">
+  <meta name="theme-color" content="#ffffff">
+  <meta name="color-scheme" content="light dark">
+  <script src="./theme-init.js"></script>
   <link rel="icon" href="./favicon.ico" sizes="any">
   <link rel="icon" href="./assets/icon.svg" type="image/svg+xml">
   <link rel="preload" href="./assets/fonts/ibm-plex-sans-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="./assets/fonts/ibm-plex-serif-latin-500-normal.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="./style.css">
+  <link rel="stylesheet" href="./platform.css">
+  <link rel="stylesheet" href="./studio.css">
+  <link rel="stylesheet" href="./readability.css">
+  <link rel="stylesheet" href="./contrast.css">
+  <link rel="stylesheet" href="./theme.css">
+  <script defer src="./theme.js"></script>
   <script defer src="./vendor/ethers.umd.min.js"></script>
   <script defer src="./vendor/sodium.js"></script>
   <script defer src="./config.js"></script>
@@ -19,12 +27,12 @@
   <script defer src="./ui.js"></script>
   <script defer src="./terms-page.js"></script>
 </head>
-<body>
+<body class="platform-app">
   <div id="app-header"></div>
   <main id="main">
     <div class="container">
       <header class="page-head">
-        <h1>Terms</h1>
+        <div class="breadcrumb">Protocol <span>/</span> Terms</div><h1>Protocol terms</h1>
         <p class="lead">The Terms are stored on-chain and versioned. Accepting them is a transaction from your wallet, and they bind the buyer and the seller in every sale.</p>
       </header>
       <div class="terms-layout">

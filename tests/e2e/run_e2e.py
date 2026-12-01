@@ -198,7 +198,7 @@ def scenario_v11(b, env):
         seller.shot("v11_keys")
         seller.goto("mint.html#overview")
         seller.shot("v11_overview")
-        stranger.goto("index.html")
+        stranger.goto("dashboard.html")
         stranger.shot("v11_home")
         stranger.goto("marketplace.html")
         stranger.shot("v11_marketplace")
@@ -416,7 +416,7 @@ def scenario_phone(b, env):
     seller = Actor(b, env, "v11", 9, "m-seller", SHOTS, mobile=True)
     buyer = Actor(b, env, "v11", 0, "m-buyer", SHOTS, mobile=True)
     try:
-        seller.goto("index.html")
+        seller.goto("dashboard.html")
         phone_view(seller, "home")
         seller.page.get_by_role("button", name="Menu").click()
         seller.page.wait_for_timeout(200)

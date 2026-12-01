@@ -7,6 +7,7 @@
 
   const PAGE_SIZE = 12;
   let page = 0;
+  let visibleItems = [];
   let myOffers = new Map();   // tokenId -> offer row of the connected account
 
   // ---------------------------------------------------------------------------------------------
@@ -31,16 +32,24 @@
   async function load() {
     const grid = $("#market-grid");
     grid.replaceChildren(...U.skeletons(3));
+    grid.style.display = "";
+    visibleItems = [];
+    ["market-search", "market-mode", "market-sort"].forEach(id => $("#" + id).disabled = true);
+    $("#filter-summary").textContent = "Reading public listings from GenesisL1…";
     let res;
     try {
       [res] = await Promise.all([C.getListedLatest(page, PAGE_SIZE), loadMyOffers()]);
     } catch (e) {
-      $("#market-count").textContent = "";
+      $("#market-count").textContent = "Listings unavailable";
+      $("#market-pager").hidden = true;
+      $("#filter-summary").textContent = "";
       const retry = h("button", { class: "btn btn-secondary", type: "button", text: "Try again", on: { click: load } });
       grid.replaceChildren(U.emptyState({ title: "The marketplace could not be loaded", level: 2, body: C.fmtErr(e), action: retry }));
       grid.style.display = "block";
       return;
     }
+    ["market-search", "market-mode", "market-sort"].forEach(id => $("#" + id).disabled = false);
+    $("#filter-summary").textContent = "";
     grid.style.display = "";
     $("#market-count").textContent = res.total === 1 ? "1 capsule listed" : `${res.total} capsules listed`;
     if (!res.items.length) {
@@ -53,8 +62,22 @@
       $("#market-pager").hidden = true;
       return;
     }
-    grid.replaceChildren(...res.items.map(card));
+    visibleItems = res.items;
+    renderFiltered();
     renderPager(res);
+  }
+
+  function renderFiltered() {
+    const q = ($("#market-search").value || "").trim().toLowerCase();
+    const mode = $("#market-mode").value;
+    const sort = $("#market-sort").value;
+    const items = visibleItems.filter(cap => (!q || String(cap.title || "").toLowerCase().includes(q) || String(cap.tokenId).includes(q.replace(/^#/, ""))) && (mode === "all" || Number(cap.encMode) === Number(mode)));
+    if (sort === "price-low") items.sort((a,b) => a.priceWei < b.priceWei ? -1 : a.priceWei > b.priceWei ? 1 : 0);
+    if (sort === "price-high") items.sort((a,b) => a.priceWei > b.priceWei ? -1 : a.priceWei < b.priceWei ? 1 : 0);
+    const grid = $("#market-grid");
+    grid.style.display = items.length ? "" : "block";
+    grid.replaceChildren(...(items.length ? items.map(card) : [U.emptyState({title:"No matching capsules on this page",body:"Try another title or encryption mode, or browse another page."})]));
+    $("#filter-summary").textContent = q || mode !== "all" ? `${items.length} of ${visibleItems.length} capsules on this page` : "Filters and sorting apply to the current page.";
   }
 
   function renderPager(res) {
@@ -238,6 +261,10 @@
 
   window.addEventListener("hashchange", onHash);
   U.onWallet(() => load());
+  $("#market-search").addEventListener("input", renderFiltered);
+  $("#market-mode").addEventListener("change", renderFiltered);
+  $("#market-sort").addEventListener("change", renderFiltered);
+  $("#market-refresh").addEventListener("click", () => U.run($("#market-refresh"), "Refreshing…", load));
   U.start("market", async () => {
     await load();
     onHash();

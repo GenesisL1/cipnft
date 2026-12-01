@@ -55,6 +55,7 @@
   // Icons (24 x 24, stroked)
   // ---------------------------------------------------------------------------------------------
   const ICONS = {
+    search: ["M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0z", "m15 15 6 6"],
     lock: ["M6 11h12v9H6z", "M8.5 11V8a3.5 3.5 0 0 1 7 0v3"],
     key: ["M11 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0z", "M11 12h10", "M17.5 12v3", "M21 12v2.5"],
     curve: ["M3 18c3-1 4.5-4 5.5-7S11 4 14 4s3.5 3 3.5 5-1.2 4-3.2 4.5S10 13 9 15s1 5 6 5h6"],
@@ -458,62 +459,84 @@
   // Header, notices and footer
   // ---------------------------------------------------------------------------------------------
   const NAV = [
-    { id: "market", href: "./marketplace.html", text: "Marketplace" },
-    { id: "vault", href: "./mint.html", text: "Vault" },
-    { id: "terms", href: "./terms.html", text: "Terms" },
-    { id: "paper", href: "./CIPNFT_on_GenesisL1_Whitepaper.pdf", text: "Whitepaper" }
+    { id: "dashboard", href: "./dashboard.html", text: "Dashboard", icon: "lattice" },
+    { id: "market", href: "./marketplace.html", text: "Marketplace", icon: "chain" }
   ];
-
+  const VAULT_NAV = [
+    { view: "overview", text: "Vault overview", icon: "wallet" },
+    { view: "seal", text: "New capsule", icon: "doc" },
+    { view: "capsules", text: "Your capsules", icon: "lock" },
+    { view: "deals", text: "Offers & deals", icon: "chain" },
+    { view: "open", text: "Open a capsule", icon: "eye" },
+    { view: "keys", text: "Keys & access", icon: "key" }
+  ];
   let headerTools = null;
   let noticeHost = null;
   let activePage = null;
 
+  function navLink(n, active) {
+    return h("a", { class: "studio-nav-link", href: n.href, "aria-current": n.id === active ? "page" : null }, icon(n.icon), h("span", {text:n.text}));
+  }
+  function resourceNav(active) {
+    return h("nav", {class:"studio-resource-nav", "aria-label":"Protocol resources"},
+      h("a", {class:"studio-nav-link",href:"./dashboard.html#security"},icon("shield"),"Encryption"),
+      h("a", {class:"studio-nav-link",href:"./CIPNFT_on_GenesisL1_Whitepaper.pdf"},icon("doc"),"Whitepaper"),
+      h("a", {class:"studio-nav-link",href:"./terms.html","aria-current":active === "terms" ? "page":null},icon("check"),"Protocol terms"),
+      h("a", {class:"studio-nav-link",href:"./disclaimer.html"},icon("info"),"Disclaimer"));
+  }
   function mountChrome(active) {
     activePage = active;
-    const skip = h("a", { class: "skip-link", href: "#main", text: "Skip to content" });
-    const menuBtn = h("button", { class: "icon-btn menu-btn", type: "button", "aria-label": "Menu", "aria-expanded": "false" }, icon("menu"));
-    headerTools = h("div", { class: "header-tools" });
-    const header = h("header", { class: "site-header" },
-      h("div", { class: "container" },
-        h("a", { class: "brand", href: "./index.html", "aria-label": "CIPNFT home" }, h("span", { class: "brand-mark", "aria-hidden": "true" }), "CIPNFT"),
-        h("nav", { class: "nav", "aria-label": "Main" },
-          NAV.map(n => h("a", { href: n.href, "aria-current": n.id === active ? "page" : null, text: n.text }))),
-        headerTools,
-        menuBtn));
-    noticeHost = h("div", { class: "notices" });
+    document.body.dataset.page = active;
+    const skip = h("a", {class:"skip-link",href:"#main",text:"Skip to content"});
+    const menuBtn = h("button", {class:"icon-btn menu-btn",type:"button","aria-label":"Workspace navigation","aria-expanded":"false"},icon("menu"));
+    headerTools = h("div", {class:"header-tools"});
+    const header = h("header", {class:"site-header"}, h("div", {class:"container"},
+      menuBtn,
+      h("a", {class:"brand",href:"./index.html","aria-label":"CIPNFT home"},h("span",{class:"brand-mark","aria-hidden":"true"}),"CIPNFT",h("span",{class:"studio-product-tag",text:"Workspace"})),
+      h("span",{class:"header-context",text:"Confidential research infrastructure"}),headerTools));
+    noticeHost = h("div",{class:"notices"});
     const slot = $("#app-header");
-    if (slot) slot.replaceWith(skip, header, noticeHost);
-    else document.body.prepend(skip, header, noticeHost);
-
-    menuBtn.addEventListener("click", () => {
-      const links = NAV.map(n => h("a", { class: "menu-item", href: n.href, "aria-current": n.id === active ? "page" : null, text: n.text }));
-      const d = dialog({ title: "Menu", body: h("nav", { "aria-label": "Main" }, links) });
-      menuBtn.setAttribute("aria-expanded", "true");
-      d.done.then(() => menuBtn.setAttribute("aria-expanded", "false"));
+    if (slot) slot.replaceWith(skip,header,noticeHost); else document.body.prepend(skip,header,noticeHost);
+    const vaultRail = active === "vault" ? $(".rail") : null;
+    const rail = vaultRail || h("nav",{class:"rail","aria-label":"Personal vault"},VAULT_NAV.map(n => h("a",{href:`./mint.html#${n.view}`},icon(n.icon),h("span",{text:n.text}))));
+    if (vaultRail) {
+      $$("a[data-view]",vaultRail).forEach(el => {
+        const n = VAULT_NAV.find(x => x.view === el.dataset.view);
+        if (n) {
+          const count = el.querySelector(".count");
+          el.replaceChildren(icon(n.icon),h("span",{text:n.text}));
+          if (count) el.append(count);
+        }
+      });
+    }
+    const sidebar = h("aside",{class:"studio-sidebar","aria-label":"Workspace sidebar"},
+      h("div",{class:"sidebar-project"},h("span",{class:"sidebar-project-icon"},icon("lock")),h("div",null,h("strong",{text:"Research workspace"}),h("span",{text:"CIPNFT on GenesisL1"}))),
+      h("div",{class:"sidebar-label",text:"Workspace"}),h("nav",{class:"sidebar-main-nav","aria-label":"Workspace"},NAV.map(n=>navLink(n,active))),
+      h("div",{class:"sidebar-label",text:"Personal vault"}),rail,
+      h("div",{class:"sidebar-label",text:"Protocol"}),resourceNav(active),
+      h("div",{class:"sidebar-bottom"},h("div",null,icon("shield"),h("span",{text:"Encrypted in your browser"})),h("p",{text:"Your private keys stay on your device."}),h("a",{href:"./cipnft-pqc-paper.pdf",text:"Read the security design"})));
+    header.after(sidebar);
+    menuBtn.addEventListener("click",()=>{
+      const links = [h("div",{class:"sidebar-label",text:"Workspace"}),...NAV.map(n=>navLink(n,active)),h("div",{class:"sidebar-label",text:"Personal vault"}),...VAULT_NAV.map(n=>h("a",{class:"studio-nav-link",href:`./mint.html#${n.view}`},icon(n.icon),n.text)),h("div",{class:"sidebar-label",text:"Protocol"}),resourceNav(active)];
+      const d = dialog({title:"Workspace navigation",body:h("nav",{"aria-label":"Workspace menu"},links)});
+      $$("a",d.el).forEach(a=>a.addEventListener("click",()=>d.close()));
+      menuBtn.setAttribute("aria-expanded","true");
+      d.done.then(()=>menuBtn.setAttribute("aria-expanded","false"));
     });
-
-    const footSlot = $("#app-footer");
-    const footer = buildFooter();
+    const footSlot = $("#app-footer"), footer = buildFooter();
     if (footSlot) footSlot.replaceWith(footer); else document.body.append(footer);
+    document.querySelectorAll("[data-icon]").forEach(el=>{if(!el.querySelector("svg"))el.prepend(icon(el.dataset.icon));});
     renderHeader();
   }
-
   function buildFooter() {
-    const contract = C.state.contractAddress || (window.CIPNFT_CONFIG && window.CIPNFT_CONFIG.CONTRACT_ADDRESS);
-    const contractUrl = contract ? C.explorerUrl("address", contract) : null;
-    return h("footer", { class: "site-footer" },
-      h("div", { class: "container footer-grid" },
-        h("div", { class: "footer-brand" },
-          h("a", { class: "brand", href: "./index.html" }, h("span", { class: "brand-mark", "aria-hidden": "true" }), "CIPNFT"),
-          h("p", { text: "Confidential research and intellectual property, sealed in your browser and kept on GenesisL1." })),
-        h("div", null, h("h2", { text: "Protocol" }), h("ul", null,
-          h("li", null, h("a", { href: "./CIPNFT_on_GenesisL1_Whitepaper.pdf", text: "Whitepaper" })),
-          h("li", null, h("a", { href: "./cipnft-pqc-paper.pdf", text: "Post-quantum design" })),
-          h("li", null, h("a", { href: "./terms.html", text: "Terms" })),
-          h("li", null, h("a", { href: "https://github.com/GenesisL1/cipnft", rel: "noopener", text: "Source code" })))),
-        h("div", null, h("h2", { text: "Contract" }), h("ul", null,
-          h("li", null, contractUrl ? h("a", { href: contractUrl, target: "_blank", rel: "noopener noreferrer", class: "mono", text: C.shortAddr(contract) }) : h("span", { class: "mono", text: C.shortAddr(contract) })),
-          h("li", { id: "footer-version", text: `${C.chainName()}` })))));
+    const notice = h("aside",{class:"disclaimer-banner","aria-label":"Important information before using CIPNFT"},
+      h("span",{class:"disclaimer-banner-icon"},icon("info")),
+      h("div",{class:"disclaimer-banner-copy"},h("strong",{text:"Understand what stays private — and what does not."}),
+        h("p",{text:"Ciphertext and transaction metadata are public on-chain. Protect your keys: lost keys can mean lost access, and disclosed content cannot be recalled."})),
+      h("a",{class:"disclaimer-banner-link",href:"./disclaimer.html",text:"Read the disclaimer"}));
+    return h("footer",{class:"site-footer"},h("div",{class:"container"},notice),h("div",{class:"container studio-footer"},
+      h("span",{text:"CIPNFT"}),h("span",{id:"footer-version",text:C.chainName()}),
+      h("nav",{"aria-label":"Footer"},h("a",{href:"./index.html",text:"About CIPNFT"}),h("a",{href:"./CIPNFT_on_GenesisL1_Whitepaper.pdf",text:"Documentation"}),h("a",{href:"https://github.com/GenesisL1/cipnft",target:"_blank",rel:"noopener noreferrer",text:"Source code"}),h("a",{href:"./terms.html",text:"Terms"}),h("a",{href:"./disclaimer.html",text:"Disclaimer"}))));
   }
 
   function netState() {

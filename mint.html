@@ -6,13 +6,21 @@
   <title>Vault · CIPNFT</title>
   <meta name="description" content="Seal research on GenesisL1, manage your capsules, deliver keys to buyers and complete purchases. Encryption happens in your browser.">
   <link rel="canonical" href="https://cipnft.com/mint.html">
-  <meta name="theme-color" content="#F2F4F0">
+  <meta name="theme-color" content="#ffffff">
+  <meta name="color-scheme" content="light dark">
+  <script src="./theme-init.js"></script>
   <meta name="robots" content="noindex">
   <link rel="icon" href="./favicon.ico" sizes="any">
   <link rel="icon" href="./assets/icon.svg" type="image/svg+xml">
   <link rel="preload" href="./assets/fonts/ibm-plex-sans-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="./assets/fonts/ibm-plex-serif-latin-500-normal.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="./style.css">
+  <link rel="stylesheet" href="./platform.css">
+  <link rel="stylesheet" href="./studio.css">
+  <link rel="stylesheet" href="./readability.css">
+  <link rel="stylesheet" href="./contrast.css">
+  <link rel="stylesheet" href="./theme.css">
+  <script defer src="./theme.js"></script>
   <script defer src="./vendor/ethers.umd.min.js"></script>
   <script defer src="./vendor/sodium.js"></script>
   <script defer src="./config.js"></script>
@@ -20,7 +28,7 @@
   <script defer src="./ui.js"></script>
   <script defer src="./vault.js"></script>
 </head>
-<body>
+<body class="platform-app">
   <div id="app-header"></div>
   <main id="main">
     <div class="container vault">
@@ -34,7 +42,7 @@
         <a href="#keys" data-view="keys">Keys</a>
         <div class="rail-foot" id="rail-foot"></div>
       </nav>
-      <div class="view" id="view" aria-live="polite"></div>
+      <div class="view" id="view" aria-live="polite"><div class="view-head"><h2>Your research workspace</h2><p>Loading your vault and protocol settings…</p></div><div class="skeleton" style="min-height:360px" aria-label="Loading vault"></div></div>
     </div>
   </main>
   <div id="app-footer"></div>

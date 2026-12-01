@@ -1,233 +1,71 @@
-# CIPNFT --- Cipher/IP NFT (Encrypted Data, Fully On‑Chain)
+# CIPNFT — Confidential research portal
 
-**Protocol Whitepaper:** https://cipnft.com/CIPNFT_on_GenesisL1_Whitepaper.pdf
-(v1.1, November 2026; LaTeX source in `whitepaper/`, v1.0 kept as
-`whitepaper/CIPNFT_on_GenesisL1_Whitepaper_v1.0.pdf`)
+CIPNFT seals research and intellectual property in the browser, stores the encrypted capsule on GenesisL1, and provides a marketplace for escrowed exchanges. Portal v7 combines a wide, readable product portal with blue light and dark themes with a separate research dashboard, marketplace and personal vault.
 
-**dApp urls:** 
+- [Website](https://cipnft.com/)
+- [GitHub Pages](https://genesisl1.github.io/cipnft/)
+- [Protocol whitepaper](./CIPNFT_on_GenesisL1_Whitepaper.pdf)
+- [Post-quantum paper](./cipnft-pqc-paper.pdf)
 
-- https://cipnft.com
-- https://genesisl1.github.io/cipnft/
-- localhost
+## Run and deploy
 
+The repository root is the complete website. No package installation, compilation, backend, API key or environment file is required. All fonts, illustrations and cryptographic libraries are included.
 
-**CIPNFT** (Cryptographic Information Protocol NFT) is a browser‑only
-dApp + Solidity contract that lets you encrypt sensitive data locally in
-your browser, then mint it as an NFT where the ciphertext lives directly
-on‑chain.
-
-> You tokenize knowledge and IP as an NFT while keeping the content
-> private by default.
-
-------------------------------------------------------------------------
-
-## 🐇 Why CIPNFT Is Different
-
-Most NFTs store only metadata and link to external storage (IPFS or
-HTTP).\
-CIPNFT stores encrypted ciphertext fully on‑chain.
-
-Key properties:
-
--   ✅ Client‑side encryption (plaintext never leaves your device)
--   ✅ On‑chain ciphertext permanence
--   ✅ Cryptographic delivery marketplace flow
--   ✅ Verifiable finalize step, bound to the delivery the buyer checked
--   ✅ Fully static frontend (no backend required)
-
-------------------------------------------------------------------------
-
-## 🧠 Core Concept
-
-CIPNFT turns encrypted data into a transferable blockchain asset.
-
-Instead of: NFT → URL → External file
-
-We have: NFT → On‑chain ciphertext → Decrypt with key
-
-The blockchain becomes the vault.
-
-------------------------------------------------------------------------
-
-## 🔐 Full User Flow
-
-The site has three parts: the landing page, the **Marketplace** and the
-**Vault** (`mint.html`), where everything that needs your wallet happens.
-
-### 1️⃣ Set up (Vault → Overview, once per wallet)
-
-1.  Connect a wallet (EIP-6963 discovery; the site offers to switch your
-    wallet to GenesisL1)
-2.  Create your encryption key: Classic (X25519, derived from a wallet
-    signature) and, if you want it, post‑quantum (ML‑KEM‑768, generated
-    or derived from a signature); download the backup
-3.  Register its public half on‑chain
-4.  Accept the on‑chain Terms
-
-⚠️ If you lose your keys, decryption access is permanently lost.
-
-------------------------------------------------------------------------
-
-### 2️⃣ Seal → Tokenize (Vault → Seal a document)
-
-1.  Type or load the text, give it a public title (up to 5 words)
-2.  Choose Classic or post‑quantum, and optionally a view key to share
-3.  The browser encrypts locally; the mint stores the ciphertext on‑chain
-
-The capsule now represents an encrypted container of value.
-
-------------------------------------------------------------------------
-
-### 3️⃣ Open (Vault → Open a capsule)
-
--   Owners open a capsule with their key, anyone else with its view key
--   Decryption happens in the browser; the text can be copied or
-    downloaded
--   Earlier links (`verify.html?tokenId=N`) open the same view
-
-------------------------------------------------------------------------
-
-### 4️⃣ Marketplace Flow
-
-Owner lists token →\
-Buyer accepts the on‑chain Terms and makes an escrowed offer →\
-Owner (bound by the same Terms) delivers the key re‑wrapped to the buyer →\
-Buyer verifies the delivery in the browser →\
-Buyer finalizes, quoting the delivery hash of what it verified →\
-Token transfers and the escrow is released to the owner
-
-The contract never pays the seller for a delivery the buyer has not
-verified: finalization fails if the delivery was replaced or the token
-changed since the buyer checked it.
-
-Until finalization the buyer can withdraw the offer and recover the
-escrow, because the contract cannot tell a faulty delivery from a
-correct one. A buyer who withdraws after a correct delivery is in breach
-of the Terms, not of the protocol; the chain records the delivery and
-the withdrawal (`OfferWithdrawnAfterDelivery`). See whitepaper §9.6.
-
-In the interface: sellers list capsules under **Your capsules** and
-deliver keys under **Deals**; buyers make offers from the **Marketplace**
-and use **Check and buy** under **Deals**, which shows the decrypted
-contents and the delivery hash before anything is paid.
-
-Refunds or proceeds that cannot be sent to an address are credited to
-it; withdraw them to any address with `withdrawPayments(to)` (shown in
-the Vault's Overview and Deals when there is a balance).
-
-------------------------------------------------------------------------
-
-## 🏗 Repository Structure
-
--   `cipnft.sol` --- NFT + encrypted payload + escrow logic
--   `cipnft.js` --- client library: wallets, keys, encryption, contract
-    calls (works with contract v1.0 and v1.1); no HTML
--   `ui.js` --- interface toolkit: header, dialogs, toasts, capsule sheets
--   `index.html / home.js` --- Landing page
--   `marketplace.html / market.js` --- Listed capsules and offers
--   `mint.html / vault.js` --- Vault: overview, sealing, your capsules,
-    deals, opening capsules, keys
--   `terms.html / terms-page.js` --- On‑chain Terms: reading and accepting
--   `verify.html` --- Redirect for earlier links to the Vault
--   `style.css`, `assets/` --- Styles, icon and self‑hosted IBM Plex fonts
-    (SIL Open Font License, `assets/fonts/OFL-IBM-Plex.txt`)
--   `config.js` --- Network + contract config
--   `vendor/` --- ethers, libsodium, ML‑KEM (WebAssembly)
--   `tests/` --- Python contract tests; `tests/e2e/` browser tests
--   `whitepaper/` --- Whitepaper source (LaTeX) and v1.0 PDF
--   `CHANGELOG.md` --- Contract and dApp changes
-
-The interface is plain HTML, CSS and JavaScript with no build step. It
-never inserts HTML built from chain data: titles and contents are always
-rendered as text, and Terms written in HTML are rebuilt element by
-element from a small allowlist of tags.
-
-------------------------------------------------------------------------
-
-## 💻 Running Locally
-
-### Python
-
-``` bash
+```sh
 python3 -m http.server 8000
 ```
 
-Open:
+Open <http://localhost:8000/>. Wallet operations require HTTPS in production; localhost is suitable for development.
 
-    http://localhost:8000/mint.html
+For GitHub Pages, publish **main / (root)** in **Settings → Pages → Deploy from a branch**. The included `.nojekyll` allows assets to be served without Jekyll processing. Relative application links also work at `/cipnft/`. See [DEPLOY.md](./DEPLOY.md) for deployment and verification.
 
-No backend required.
+## Website structure
 
-------------------------------------------------------------------------
+| File | Purpose |
+| --- | --- |
+| `index.html`, `front.css`, `front.js` | Wide product portal, navigation rail and direct tool entry points |
+| `dashboard.html`, `dashboard.js` | Research workspace, public listings and setup guide |
+| `marketplace.html`, `market.js` | Capsule discovery and offers |
+| `mint.html`, `vault.js` | Keys, sealing, owned capsules, offers and opening content |
+| `terms.html`, `terms-page.js` | Current on-chain Terms and acceptance |
+| `verify.html` | Compatibility redirect for earlier capsule links |
+| `cipnft.js` | Version-aware wallets, encryption and contract calls |
+| `disclaimer.html` | Privacy, disclosure, escrow, IP and platform limitations |
+| `theme-init.js`, `theme.js`, `theme.css` | Early theme selection and a persistent light/dark switch |
+| `config.js` | Network, RPC, explorer and existing contract address |
+| `ui.js` | Shared navigation, dialogs and interface components |
+| `style.css`, `platform.css`, `studio.css`, `readability.css`, `contrast.css` | Shared responsive styles |
+| `assets/`, `og/`, `vendor/` | Self-hosted fonts, artwork, social image and libraries |
+| `cipnft.sol` | v1.1 Solidity source supplied with the protocol update |
+| `tests/`, `whitepaper/`, `CHANGELOG.md` | Protocol tests, paper source and protocol release notes |
 
-## 🧪 Tests
+## Network and contract
 
-The contract tests are Python (web3 + eth-tester); each test deploys a
-fresh contract on an in‑process EVM.
+The frontend retains the configured contract at `0x05e4F1929947bE93a853F2de155fc1d6137f8446` on GenesisL1, chain ID `29`, using `https://rpc.genesisl1.org` for public reads and `https://gl1x.com` for explorer links.
 
-``` bash
-pip install -r tests/requirements.txt
+The configured live contract is v1.0. The bundled source is v1.1, and the browser client supports both versions. Publishing this website does **not** deploy, upgrade or migrate a smart contract. Features that require v1.1 are detected at runtime; publishing the v1.1 source does not add them to the live v1.0 deployment. See [CHANGELOG.md](./CHANGELOG.md) for protocol changes.
+
+## Privacy and keys
+
+Encryption and decryption happen in the browser. Public titles, ownership and ciphertext are on-chain. Anyone holding an appropriate decryption or view key can open the corresponding content. Back up keys before changing browser, device or origin: browser storage is specific to its origin, and lost keys cannot be recovered by the website.
+
+A seller's key delivery discloses content before settlement. Buyers can withdraw an offer before finalization; the applicable Terms describe obligations after a correct delivery. The website does not make disclosure reversible.
+
+## Protocol tests
+
+The supplied protocol suite compiles Solidity 0.8.26 with optimizer enabled (200 runs), targeting Paris. Tests deploy to a local EVM, never to the live network.
+
+```sh
+python3 -m pip install -r tests/requirements.txt
 python3 -m unittest discover -s tests -v
 ```
 
-The suite compiles the contract with solc 0.8.26 (downloaded by
-py‑solc‑x on first run). To use a prebuilt artifact instead, set
-`CIPNFT_ARTIFACT`; see the header of `tests/test_cipnft.py`. Besides a
-test for each fix, it runs randomized sequences of offers, deliveries,
-sales, refunds and erasures and checks after every step that the
-contract's balance equals the escrow it owes plus credited payments.
+Browser transaction tests and their dependencies are documented in [tests/e2e/README.md](./tests/e2e/README.md). These are optional development tools, not deployment requirements. They use the Dashboard as the wallet-enabled workbench; the product homepage intentionally does not load the wallet client.
 
-The browser tests run the dApp in Chrome against a local chain: sales
-on v1.1 (Classic and post‑quantum) and v1.0, compatibility with capsules
-made by the v1.0 client, hostile titles, wallet and network changes,
-keyboard use and a phone‑size screen. See `tests/e2e/README.md`.
+## License
 
-``` bash
-pip install -r tests/e2e/requirements.txt
-python3 -m playwright install chromium
-python3 tests/e2e/run_e2e.py
-```
+MIT; see [LICENSE.txt](./LICENSE.txt). Font licenses are included in `assets/fonts/`.
 
-------------------------------------------------------------------------
+## Disclaimer
 
-## 🌍 Deployment
-
-Works on: - GitHub Pages - Netlify - Vercel - Any static hosting
-
-Ensure: - HTTPS enabled - Correct contract address in `config.js`
-
-Contract compiler settings: solc 0.8.26, optimizer on (200 runs), EVM
-version `paris`. Use the same settings to verify the source on the
-explorer.
-
-------------------------------------------------------------------------
-
-## 🧬 Use Cases
-
--   Encrypted research datasets
--   Tokenized private IP
--   Time‑locked disclosures
--   Scientific provenance proofs
--   Secure digital licensing
-
-------------------------------------------------------------------------
-
-## 🔒 Security Notes
-
--   Plaintext stays in your browser
--   Ciphertext is public on-chain
--   Keys must be backed up securely
--   Delivery is disclosure: the buyer's payment after a correct delivery
-    is a matter for the Terms (whitepaper §9.6)
--   Reviewed by Sherlock (November 2026); contract v1.1 addresses the
-    findings (see `CHANGELOG.md` and whitepaper §16)
-
-------------------------------------------------------------------------
-
-## 📜 License
-
-MIT License
-
-------------------------------------------------------------------------
-
-Part of the GenesisL1 ecosystem.
+The disclaimer is a static operational notice; the existing on-chain Terms and wallet acceptance flow are separate.
