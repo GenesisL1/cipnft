@@ -4,8 +4,8 @@ Scenarios: a Classic sale and a post-quantum sale on v1.1, a sale on the v1.0 co
 view keys, a delivery replaced after the buyer checked it, cancelling after a delivery,
 hostile titles and content, account and chain switching, Disconnect, keyboard use of dialogs
 and menus, switching to an earlier contract, the contract administration page (deploy,
-wind down, Terms), a capsule and key made by the v1.0 client, and the whole sale on a phone
-screen.
+wind down, Terms), a capsule and key made by the v1.0 client, the whole sale on a phone
+screen, and the light and dark themes on every page.
 
     pip install -r tests/e2e/requirements.txt && python3 -m playwright install chromium
     python3 tests/e2e/run_e2e.py [scenario ...]
@@ -554,7 +554,6 @@ def scenario_old_client(b, env):
         a.close()
 
 
-
 def scenario_phone(b, env):
     print("Phone (390 px): the whole Classic sale on a small screen", flush=True)
     w3 = Web3(Web3.HTTPProvider(env.rpc_url))
@@ -619,10 +618,119 @@ def scenario_phone(b, env):
         seller.close(); buyer.close()
 
 
+def scenario_theme(b, env):
+    print("Themes: first paint, system default, the switch, persistence and sync; every page in dark", flush=True)
+    cfg = env.config_js("v11", previous=["v10"] if env.info.get("v10") else None)
+
+    def context(scheme="light", mobile=False, init=None):
+        ctx = b.new_context(viewport={"width": 390, "height": 844} if mobile else {"width": 1360, "height": 900},
+                            device_scale_factor=2 if mobile else 1, is_mobile=mobile, has_touch=mobile, color_scheme=scheme)
+        ctx.route("**/config.js", lambda r: r.fulfill(status=200, content_type="application/javascript", body=cfg))
+        ctx.add_init_script(env.shim(current=6))
+        if init:
+            ctx.add_init_script(init)
+        ctx.set_default_timeout(60000)
+        return ctx
+
+    theme = lambda p: p.evaluate("document.documentElement.getAttribute('data-theme')")
+    stored = lambda p: p.evaluate("(() => { try { return localStorage.getItem('cipnft-theme'); } catch (_) { return 'denied'; } })()")
+    toggle = lambda p: p.locator(".theme-toggle")
+    errors = []
+
+    # First paint: theme-init.js alone (theme.js blocked) picks the system theme before styles load.
+    ctx = context("dark")
+    ctx.route("**/theme.js", lambda r: r.abort())
+    p = ctx.new_page()
+    p.goto(f"{env.base}/index.html", wait_until="domcontentloaded")
+    check(theme(p) == "dark" and p.evaluate("document.querySelector('meta[name=theme-color]').content") == "#0b1424",
+          "first paint: a dark system gives the dark theme before theme.js runs")
+    check(p.evaluate("getComputedStyle(document.body).backgroundColor") == "rgb(10, 20, 36)", "first paint: dark page background")
+    ctx.close()
+
+    # The switch on the portal: system default, explicit choice, persistence, sync to other pages.
+    ctx = context("light")
+    p = ctx.new_page()
+    p.on("pageerror", lambda e: errors.append(str(e)))
+    p.goto(f"{env.base}/index.html", wait_until="load")
+    check(theme(p) == "light" and stored(p) is None, "portal: a light system gives the light theme, nothing stored")
+    check(toggle(p).count() == 1 and toggle(p).get_attribute("aria-label") == "Light theme, switch to dark",
+          "portal: one theme switch, named after its visible label")
+    other = ctx.new_page()
+    other.on("pageerror", lambda e: errors.append(str(e)))
+    other.goto(f"{env.base}/dashboard.html", wait_until="domcontentloaded")
+    other.wait_for_function("window.CIPNFT && window.CIPNFT.state.ready === true && document.querySelector('.site-header .theme-toggle')")
+    check(theme(other) == "light" and other.locator(".header-tools .theme-toggle").count() == 1, "workspace: the switch sits in the header tools")
+    toggle(p).click()
+    check(theme(p) == "dark" and stored(p) == "dark" and toggle(p).get_attribute("aria-label") == "Dark theme, switch to light",
+          "portal: the switch selects dark and remembers it")
+    other.wait_for_function("document.documentElement.getAttribute('data-theme') === 'dark'")
+    check(True, "workspace page open in another tab follows the change")
+    p.reload(wait_until="load")
+    check(theme(p) == "dark", "portal: the choice survives a reload with a light system")
+    p.emulate_media(color_scheme="light")
+    p.wait_for_timeout(200)
+    check(theme(p) == "dark", "an explicit choice wins over the system setting")
+    p.evaluate("window.CIPNFTTheme.reset()")
+    check(theme(p) == "light" and stored(p) is None, "reset forgets the choice and follows the system again")
+    p.emulate_media(color_scheme="dark")
+    p.wait_for_function("document.documentElement.getAttribute('data-theme') === 'dark'")
+    check(True, "without a choice, the page follows a system change")
+    p.evaluate("localStorage.setItem('cipnft-theme', 'blue')")
+    p.reload(wait_until="load")
+    check(theme(p) == "dark", "an unknown stored value is ignored")
+    toggle(p).focus()
+    p.keyboard.press("Enter")
+    check(theme(p) == "light" and stored(p) == "light", "the switch works from the keyboard")
+
+    # The wallet header is rebuilt when the account changes; the switch stays, once.
+    other.locator(".wallet-btn .addr").first.wait_for()
+    other.evaluate("window.__wallet.setAccount(5)")
+    other.locator(".wallet-btn .addr").filter(has_text=env.accounts[5][:6]).wait_for()
+    other.wait_for_timeout(300)
+    check(other.locator(".theme-toggle").count() == 1 and theme(other) == "light", "workspace: the switch survives the header update after an account change")
+    ctx.close()
+
+    # Storage denied: the theme still follows the system and the switch still works.
+    ctx = context("dark", init="Object.defineProperty(window, 'localStorage', { get() { throw new Error('denied'); } });")
+    p = ctx.new_page()
+    p.on("pageerror", lambda e: errors.append(str(e)))
+    p.goto(f"{env.base}/disclaimer.html", wait_until="load")
+    check(theme(p) == "dark", "storage denied: the system theme applies")
+    toggle(p).click()
+    check(theme(p) == "light", "storage denied: the switch still changes the theme")
+    ctx.close()
+
+    # Every page in dark, desktop and phone: screenshots, accessibility, fit.
+    for mobile in (False, True):
+        a = Actor(b, env, "v11", 6, "dark-phone" if mobile else "dark", SHOTS, mobile=mobile, previous=["v10"] if env.info.get("v10") else None,
+                  color_scheme="dark")
+        try:
+            for path, name in (("index.html", "portal"), ("disclaimer.html", "disclaimer")):
+                a.page.goto(f"{env.base}/{path}", wait_until="load")
+                a.page.wait_for_timeout(300)
+                check(theme(a.page) == "dark", f"{a.name}: {name} in dark")
+                (phone_view(a, f"dark_{name}") if mobile else a.shot(f"dark_{name}"))
+            for path, name in (("dashboard.html", "dashboard"), ("marketplace.html", "marketplace"), ("mint.html#overview", "vault"),
+                               ("mint.html#keys", "keys"), ("terms.html", "terms")):
+                a.goto(path)
+                (phone_view(a, f"dark_{name}") if mobile else a.shot(f"dark_{name}"))
+            if not mobile:
+                a.page.locator("button.net").click()
+                a.dialog("Network")
+                a.page.wait_for_timeout(600)   # let the dialog finish fading in
+                a.shot("dark_network_dialog")
+                a.page.keyboard.press("Escape")
+            check(not a.js_errors, f"{a.name}: no uncaught page errors ({a.js_errors[:2]})")
+        except Exception:
+            try: a.shot(f"FAIL_{a.name}")
+            except Exception: pass
+            raise
+        finally:
+            a.close()
+    check(not errors, f"themes: no uncaught page errors ({errors[:2]})")
 
 
-
-SCENARIOS = [scenario_v11, scenario_pqc, scenario_v10, scenario_switch, scenario_admin, scenario_old_client, scenario_phone]
+SCENARIOS = [scenario_v11, scenario_pqc, scenario_v10, scenario_switch, scenario_admin, scenario_old_client, scenario_phone, scenario_theme]
 
 
 def main():

@@ -13,6 +13,7 @@ the page shows and what ends up on-chain.
 | `scenario_admin` | The contract administration page: loads the Terms from v1.0 and checks their hash, copies its fees and offer rules, deploys v1.1 and checks the code on the chain against the release artifact, downloads the deployment record, refunds an expired v1.0 offer, withdraws v1.0's fees and publishes a new Terms version |
 | `scenario_old_client` | A capsule and key made by the v1.0 client open in the new one, and the new client derives the same key |
 | `scenario_phone` | The whole Classic sale on a 390 px screen; every view checked for content wider than the screen |
+| `scenario_theme` | Light and dark themes: the system theme on first paint (before `theme.js` runs), the switch on the portal and in the workspace header, a choice that survives reloads and wins over the system, sync between open tabs, reset, an unknown stored value, keyboard use, blocked storage; then every page in dark on desktop and phone, with accessibility and fit checks |
 
 ## Run
 

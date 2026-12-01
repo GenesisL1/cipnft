@@ -246,11 +246,12 @@ def browser():
 class Actor:
     """One user: a browser context with its own wallet account and local storage."""
 
-    def __init__(self, b, env, version, account, name, shots, mobile=False, previous=None):
+    def __init__(self, b, env, version, account, name, shots, mobile=False, previous=None, color_scheme="light"):
         self.env, self.name, self.version, self.shots = env, name, version, shots
         self.ctx = b.new_context(
             viewport={"width": 390, "height": 844} if mobile else {"width": 1360, "height": 900},
-            device_scale_factor=2 if mobile else 1, is_mobile=mobile, has_touch=mobile, accept_downloads=True)
+            device_scale_factor=2 if mobile else 1, is_mobile=mobile, has_touch=mobile, accept_downloads=True,
+            color_scheme=color_scheme)
         cfg = env.config_js(version, previous)
         self.ctx.route("**/config.js", lambda r: r.fulfill(status=200, content_type="application/javascript", body=cfg))
         self.ctx.add_init_script(env.shim(current=account))
@@ -304,6 +305,7 @@ OVERFLOW_JS = """(vw) => {
   for (const el of document.querySelectorAll('body *')) {
     const cs = getComputedStyle(el);
     if (cs.display === 'none' || cs.visibility === 'hidden' || el.closest('.toasts')) continue;
+    if (typeof el.checkVisibility === 'function' && !el.checkVisibility()) continue;   // e.g. inside a closed <details>
     const r = el.getBoundingClientRect();
     if (!r.width || !r.height || (r.width <= 1 && r.height <= 1)) continue;   // empty or visually hidden
     if (r.right > vw + 0.5 || r.left < -0.5) {
