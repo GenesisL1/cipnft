@@ -1,46 +1,30 @@
-/* CIPNFT core (browser-only, no Node.js)
+/* CIPNFT core library (browser only, no build step).
  *
- * Provides:
- * - Wallet connection (EIP-1193)
- * - Contract instance (address from config.js)
- * - Two envelope modes for the per-token DEK:
- *      (0) Classic: X25519 sealed box via libsodium (crypto_box_seal)
- *      (1) PQC: ML-KEM-768 (post-quantum) + XChaCha20-Poly1305 wrap
- * - Metadata encryption: XChaCha20-Poly1305 (client-side; ciphertext stored on-chain)
- * - Optional view key: plaintext key that can decrypt DEK via on-chain viewWrap
+ * Wallet connection (EIP-1193 / EIP-6963), on-chain reads over the public RPC, and the client-side
+ * cryptography of the protocol:
+ *   - content: XChaCha20-Poly1305 under a random 32-byte DEK, AAD = (chainId, contract)
+ *   - owner envelope: X25519 sealed box (Classic, 80 bytes) or ML-KEM-768 + XChaCha20-Poly1305
+ *     (post-quantum, 1160 bytes)
+ *   - optional view key: the DEK wrapped under BLAKE2b(view key text)
+ *   - commitment: dekHash = keccak256(DEK)
  *
- * NOTE: This is a reference implementation. Do not consider it audited.
+ * Works with the v1.1 contract (VERSION() == "1.1.0": finalize quotes the delivery hash, Terms
+ * required for offers and deliveries) and with the v1.0 deployment (no VERSION()).
+ *
+ * The library has no HTML. The page UI installs CIPNFT.hooks.confirm for confirmations and listens
+ * to the window events "cipnft:wallet" (connect, account or chain change) and "cipnft:tx"
+ * (transaction sent / confirmed).
  */
-
 (function () {
-  // EIP-6963 provider discovery support (helps when multiple wallet extensions
-  // conflict and window.ethereum isn't set as expected).
-  const _eip6963 = {
-    providers: [], // { info, provider }
-    listening: false
-  };
-  function startEip6963Listener() {
-    if (_eip6963.listening) return;
-    _eip6963.listening = true;
-    window.addEventListener('eip6963:announceProvider', (event) => {
-      try {
-        const detail = event.detail;
-        if (!detail || !detail.provider) return;
-        // De-dup by uuid if present; else by reference
-        const uuid = detail.info && detail.info.uuid ? detail.info.uuid : null;
-        const exists = _eip6963.providers.some(p => (uuid && p.info && p.info.uuid === uuid) || p.provider === detail.provider);
-        if (!exists) _eip6963.providers.push(detail);
-      } catch (_) {}
-    });
-  }
-  function requestEip6963Providers() {
-    try {
-      startEip6963Listener();
-      window.dispatchEvent(new Event('eip6963:requestProvider'));
-    } catch (_) {}
-  }
+  "use strict";
+
+  // URL of this script, for loading vendor modules relative to it.
+  const SCRIPT_URL = (document.currentScript && document.currentScript.src) || location.href;
+
+  // ---------------------------------------------------------------------------------------------
+  // Contract interface
+  // ---------------------------------------------------------------------------------------------
   const ABI = [
-    // Admin / Terms / Fees
     "function admin() view returns (address)",
     "function tosVersionCurrent() view returns (uint256)",
     "function tosText(uint256 version) view returns (string)",
@@ -50,19 +34,14 @@
     "function perByteFeeWei() view returns (uint256)",
     "function flatMintFeeWei() view returns (uint256)",
     "function mintFeeFor(uint256 plaintextBytes) view returns (uint256)",
-
-    // Offer rules (anti-spam)
     "function maxOfferDurationSec() view returns (uint64)",
     "function minOfferPriceWei() view returns (uint256)",
-    "function setOfferRules(uint64 maxOfferDurationSec_, uint256 minOfferPriceWei_)",
 
-    // Encryption keys
     "function setEncryptionPublicKey(bytes32 pubKey)",
     "function encryptionPubKey(address) view returns (bytes32)",
     "function setPqcPublicKey(bytes pubKey)",
     "function pqcPubKey(address) view returns (bytes)",
 
-    // Mint + token data
     "function mint(string title, bytes metaCipher, bytes ownerEncDEK, bytes32 dekHash, bytes viewWrap, uint8 encMode) payable returns (uint256 tokenId)",
     "function getTokenData(uint256 tokenId) view returns (bytes metaCipher, bytes ownerEncDEK, bytes viewWrap, bytes32 dekHash)",
     "function titleOf(uint256 tokenId) view returns (string)",
@@ -71,431 +50,156 @@
     "function encryptionMode(uint256 tokenId) view returns (uint8)",
     "function tosVersionOf(uint256 tokenId) view returns (uint32)",
     "function ownerOf(uint256 tokenId) view returns (address)",
-
-    // Owner index (state-based)
     "function ownedCount(address) view returns (uint256)",
     "function ownedTokenAt(address owner, uint256 index) view returns (uint256 tokenId)",
-    
-    // Erase / burn
+
     "function getEraseState(uint256 tokenId) view returns (bool active, uint8 field, uint32 nextWord)",
     "function eraseTokenData(uint256 tokenId, uint256 maxWords)",
     "function burn(uint256 tokenId)",
 
-    // Listings
     "function setListing(uint256 tokenId, bool open, uint256 priceWei)",
     "function listings(uint256 tokenId) view returns (bool open, uint256 priceWei)",
     "function listedCount() view returns (uint256)",
     "function listedTokenAt(uint256 index) view returns (uint256 tokenId)",
-    
-    // Offers + delivery + finalize
+
     "function createOffer(uint256 tokenId, uint64 expiry) payable",
     "function cancelOffer(uint256 tokenId)",
     "function refundExpiredOffer(uint256 tokenId, address buyer)",
     "function getOffer(uint256 tokenId, address buyer) view returns (uint256 amountWei, uint64 expiry, bytes32 buyerKeyRef)",
     "function offerCount(uint256 tokenId) view returns (uint256)",
     "function offerBuyerAt(uint256 tokenId, uint256 index) view returns (address buyer)",
-        "function buyerOfferCount(address buyer) view returns (uint256)",
+    "function buyerOfferCount(address buyer) view returns (uint256)",
     "function buyerOfferTokenAt(address buyer, uint256 index) view returns (uint256 tokenId)",
-                "function getDelivery(uint256 tokenId, address buyer) view returns (address seller, uint64 deliveredAt, bytes ownerEncDEK, bytes viewWrap)",
+    "function getDelivery(uint256 tokenId, address buyer) view returns (address seller, uint64 deliveredAt, uint32 nonce, bytes32 deliveryHash, bytes ownerEncDEK, bytes viewWrap)",
     "function deliverOffer(uint256 tokenId, address buyer, bytes newOwnerEncDEK, bytes newViewWrap)",
     "function revokeDelivery(uint256 tokenId, address buyer)",
-    "function finalizeOffer(uint256 tokenId)",
+    "function finalizeOffer(uint256 tokenId, bytes32 expectedDeliveryHash)",
+    "function saleNonce(uint256 tokenId) view returns (uint32)",
 
-    // Events (for discovery / scanning)
-    "event OfferCreated(uint256 indexed tokenId, address indexed buyer, uint256 amountWei, uint64 expiry, bytes32 buyerKeyRef)",
-    "event Minted(uint256 indexed tokenId, address indexed owner, bytes32 dekHash, uint256 cipherSize, uint32 tosVersion, uint256 feePaid)"
+    "function pendingPayments(address) view returns (uint256)",
+    "function withdrawPayments(address to)",
+    "function VERSION() view returns (string)",
+
+    "event Minted(uint256 indexed tokenId, address indexed owner, bytes32 dekHash, uint256 cipherSize, uint32 tosVersion, uint256 feePaid)",
+    "event OfferCreated(uint256 indexed tokenId, address indexed buyer, uint256 amountWei, uint64 expiry, bytes32 buyerKeyRef, uint32 tosVersion)",
+    "event OfferDelivered(uint256 indexed tokenId, address indexed buyer, address indexed seller, uint256 amountWei, bytes32 deliveryHash, uint32 tosVersion)",
+    "event OfferWithdrawnAfterDelivery(uint256 indexed tokenId, address indexed buyer, address indexed seller, uint256 amountWei, bytes32 deliveryHash)",
+    "event OfferFinalized(uint256 indexed tokenId, address indexed buyer, address indexed seller, uint256 amountWei, bytes32 deliveryHash)",
+    "event PaymentDeferred(address indexed to, uint256 amountWei)",
+
+    "error AMOUNT_EXCEEDS_FEES()", "error ALREADY_MINTED()", "error BAD_DELIVERY()", "error BAD_ENC_MODE()",
+    "error BAD_EXPIRY()", "error BAD_FIELD()", "error BAD_MAXWORDS()", "error BAD_OWNER_ENVELOPE()",
+    "error BAD_PQC_PUBKEY()", "error BAD_PUBKEY()", "error BAD_TITLE()", "error BAD_TITLE_LEN()", "error BAD_VALUE()",
+    "error BAD_VIEW_WRAP()", "error BUYER_KEY_CHANGED()", "error CIPHER_TOO_SMALL()", "error DELIVERY_MISMATCH()",
+    "error EMPTY_TOS()", "error ERASE_IN_PROGRESS()", "error EXPIRED()", "error INSUFFICIENT_FEE()",
+    "error META_TOO_LARGE()", "error NOTHING_TO_WITHDRAW()", "error NOT_ADMIN()", "error NOT_CURRENT_TOS()",
+    "error NOT_DELIVERED()", "error NOT_EXPIRED()", "error NOT_LISTED()", "error NOT_MINTED()", "error NOT_OWNER()",
+    "error NOT_SELLER()", "error NO_BUYER_KEYREF()", "error NO_BUYER_PQC_PUBKEY()", "error NO_BUYER_PUBKEY()",
+    "error NO_DELIVERY()", "error NO_OFFER()", "error NO_PQC_PUBKEY()", "error NO_PUBKEY_SET()", "error NO_TOS()",
+    "error OFFER_EXISTS()", "error OWNER_CANNOT_OFFER()", "error PLAINTEXT_TOO_LARGE()", "error PRICE_CHANGED()",
+    "error REENTRANCY()", "error SELLER_NOT_OWNER()", "error STALE_DELIVERY()", "error TITLE_TOO_MANY_WORDS()",
+    "error TOS_NOT_ACCEPTED()", "error TRANSFERS_DISABLED()", "error WITHDRAW_FAILED()", "error ZERO_ADDR()"
   ];
 
-  // ---- Crypto constants (must match contract) ----
+  // Functions whose shape differs on the v1.0 deployment (no VERSION()).
+  const LEGACY_ABI_V10 = [
+    "function getDelivery(uint256 tokenId, address buyer) view returns (address seller, uint64 deliveredAt, bytes ownerEncDEK, bytes viewWrap)",
+    "function finalizeOffer(uint256 tokenId)",
+    "error DISABLED_USE_ACCEPT_OFFER()", "error PAY_FAILED()", "error REFUND_FAILED()"
+  ];
+
+  // Domain tag of the v1.1 delivery hash (must match DELIVERY_TAG in cipnft.sol).
+  const DELIVERY_TAG = "CIPNFT.delivery.v1";
+
+  // ---------------------------------------------------------------------------------------------
+  // Sizes (must match the contract)
+  // ---------------------------------------------------------------------------------------------
   const MAX_PLAINTEXT = 64 * 1024;
   const NONCE_BYTES = 24;
   const AEAD_TAG_BYTES = 16;
-
-  // View-wrap is nonce(24) || aead(DEK 32) => 24 + (32+16)=72
-  const VIEW_WRAP_BYTES = NONCE_BYTES + (32 + AEAD_TAG_BYTES);
-
-  // Classic sealed-box is 32 + 48 = 80 for 32-byte message (libsodium)
-  const OWNER_ENVELOPE_BYTES_CLASSIC = 80;
-
-  // PQC sizes for ML-KEM-768
+  const VIEW_WRAP_BYTES = NONCE_BYTES + 32 + AEAD_TAG_BYTES;                      // 72
+  const OWNER_ENVELOPE_BYTES_CLASSIC = 80;                                          // sealed box of 32 bytes
   const ENC_MODE_CLASSIC = 0;
   const ENC_MODE_PQC = 1;
   const PQC_PUBKEY_BYTES = 1184;
   const PQC_KEM_CT_BYTES = 1088;
-  const PQC_OWNER_ENVELOPE_BYTES = PQC_KEM_CT_BYTES + NONCE_BYTES + (32 + AEAD_TAG_BYTES); // 1160
+  const PQC_OWNER_ENVELOPE_BYTES = PQC_KEM_CT_BYTES + NONCE_BYTES + 32 + AEAD_TAG_BYTES; // 1160
+  const MAX_TITLE_BYTES = 80;
+  const MAX_TITLE_WORDS = 5;
+  const ZERO32 = "0x" + "00".repeat(32);
 
   const state = {
     ready: false,
-    provider: null,
-    // Read-only provider/contract (RPC) used for public reads when wallet is
-    // absent or on a different chain.
+    contractAddress: null,
+    contractOk: null,          // false when no contract code at CONTRACT_ADDRESS on the RPC chain
+    contractIsCurrent: true,   // false while an earlier contract (config PREVIOUS_CONTRACTS) is in use
+    contractLabel: "",
+    contractVersion: null,     // "1.1.0", or "1.0" for the first deployment
     readProvider: null,
     readContract: null,
     readChainId: null,
+    readError: null,
+
+    eip1193: null,             // chosen injected wallet
+    walletName: null,
+    provider: null,            // ethers BrowserProvider (rebuilt after a chain change)
     signer: null,
     address: null,
-    chainId: null,
-    contract: null,
-    contractAddress: null,
-    contractOk: null,
+    chainId: null,             // the wallet's current chain
+    contract: null,            // contract bound to the signer
 
-    // selected EIP-1193 provider (injected wallet)
-    eip1193: null,
-    walletLabel: null,
-
-    // on-chain cached
+    // protocol parameters (refreshOnchain)
     admin: null,
     tosVersionCurrent: null,
     tosHashCurrent: null,
     tosAcceptedCurrent: false,
     perByteFeeWei: 0n,
     flatMintFeeWei: 0n,
-
     maxOfferDurationSec: 0,
     minOfferPriceWei: 0n,
 
-    // on-chain key-registration status for the connected wallet
-    // (used for the "// KEY LOGIN + REGISTRATION" hint link)
-    classicOnchainPubKeyRef: null, // bytes32 (hex string) or null if unknown
-    pqcOnchainPubKeyLen: null,     // number (bytes) or null if unknown
+    // the connected account's registered keys
+    classicOnchainPubKey: null,   // bytes32 hex, or null when unknown
+    pqcOnchainPubKeyHash: null,   // keccak256 of the registered ML-KEM key, or null
+    pqcOnchainPubKeyLen: null,
 
-    // Classic (X25519) encryption identity
-    classicSeedHex: null,          // 0x.. 32 bytes (hex)
-    classicLoginType: null,        // 'signed' | 'imported' | null
-    classicEncPublicKey: null,     // Uint8Array(32)
-    encPublicKey: null,            // legacy alias for classicEncPublicKey
-    classicEncPrivateKey: null,    // Uint8Array(32)
-    encPrivateKey: null,           // legacy alias for classicEncPrivateKey
+    // local encryption identities (seeds are kept in this browser's localStorage)
+    classicSeedHex: null,
+    classicLoginType: null,       // "signed" | "imported"
+    classicEncPublicKey: null,
+    classicEncPrivateKey: null,
+    pqcSeedHex: null,
+    pqcLoginType: null,           // "generated" | "signed" | "imported"
+    pqcPubKeyBytes: null,
 
-    // PQC (ML-KEM-768) encryption identity
-    pqcSeedHex: null,              // 0x.. raw-seed (typically 64 bytes; library-defined)
-    pqcLoginType: null,            // 'generated' | 'signed' | 'imported' | null
-    pqcPubKeyBytes: null,          // Uint8Array(1184)
+    preferredEncMode: "classic"
+  };
 
-    // UX hint: which key-login mode the user currently considers "active"
-    // for operations. Controls the nav "Key login status" line.
-    // Values: 'classic' | 'pqc'
-    preferredEncMode: "classic",
-
-    // last DEK (in-memory only)
-    lastDEK: null
+  const hooks = {
+    // Ask the user to confirm. opts: { title, body, okText, cancelText, tone, links: [{href, text}] }.
+    // The page UI replaces this with its own dialog; body is plain text.
+    confirm: async (opts) => window.confirm(`${opts.title || "Confirm"}\n\n${opts.body || ""}`)
   };
 
   const textEncoder = new TextEncoder();
-  const textDecoder = new TextDecoder();
+  const textDecoder = new TextDecoder("utf-8", { fatal: false });
 
-  // -------- Utilities --------
-  function assertConfig() {
+  function coded(code, message) {
+    const e = new Error(message);
+    e.code = code;
+    return e;
+  }
+
+  function emit(name, detail) {
+    try { window.dispatchEvent(new CustomEvent(name, { detail })); } catch (_) {}
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Configuration
+  // ---------------------------------------------------------------------------------------------
+  function cfg() {
     if (!window.CIPNFT_CONFIG) throw new Error("Missing config.js (CIPNFT_CONFIG).");
-    if (!window.CIPNFT_CONFIG.CONTRACT_ADDRESS) throw new Error("Missing CONTRACT_ADDRESS in config.js");
-  }
-
-  // Decode custom-error selectors (4-byte) into readable names where possible.
-// This helps MetaMask / RPC providers that surface only the selector (e.g. 0x05bcfca9).
-const CUSTOM_ERROR_SELECTORS = {
-  // Offer / listing / expiry
-  "0x05bcfca9": "BAD_EXPIRY()",
-  "0x63a78418": "BAD_VALUE()",
-};
-
-function _extractRevertData(e) {
-  // Try common shapes: ethers v6, MetaMask, RPC errors.
-  return (
-    (e && e.data && typeof e.data === "string" ? e.data : null) ||
-    (e && e.data && e.data.data && typeof e.data.data === "string" ? e.data.data : null) ||
-    (e && e.info && e.info.error && typeof e.info.error.data === "string" ? e.info.error.data : null) ||
-    (e && e.error && typeof e.error.data === "string" ? e.error.data : null) ||
-    null
-  );
-}
-
-function _decodeCustomErrorName(e) {
-  const data = _extractRevertData(e);
-  if (!data || typeof data !== "string") return null;
-  if (!data.startsWith("0x") || data.length < 10) return null;
-  const sig = data.slice(0, 10).toLowerCase();
-  return CUSTOM_ERROR_SELECTORS[sig] || null;
-}
-
-function fmtErr(e) {
-  const decoded = _decodeCustomErrorName(e);
-  const base = (e && e.shortMessage) ? e.shortMessage : (e && e.message) ? e.message : String(e);
-  if (!decoded) return base;
-
-  if (decoded === "BAD_EXPIRY()") {
-    const cap = (state && state.maxOfferDurationSec) ? ` (cap: ${state.maxOfferDurationSec}s)` : "";
-    return `Offer expiry rejected on-chain: BAD_EXPIRY. Choose an expiry in the future and within the protocol cap${cap}.`;
-  }
-  if (decoded === "BAD_VALUE()") {
-    const min = (state && state.minOfferPriceWei != null) ? ` Min listing price: ${toEtherString(state.minOfferPriceWei)} ${nativeSymbol()}.` : "";
-    return `Value/price rejected on-chain: BAD_VALUE.${min}`;
-  }
-  return `${base}
-
-Revert: ${decoded}`;
-}
-
-  function shortAddr(a) {
-    if (!a) return "—";
-    const s = String(a);
-    return s.slice(0, 6) + "…" + s.slice(-4);
-  }
-
-  function nowSec() {
-    return Math.floor(Date.now() / 1000);
-  }
-
-async function chainNowSec() {
-  // Use chain time (latest block timestamp) rather than local system time.
-  // This avoids BAD_EXPIRY errors if the user's clock is skewed.
-  await ensureProvider();
-  const b = await state.provider.getBlock("latest");
-  return Number(b && b.timestamp ? b.timestamp : Math.floor(Date.now() / 1000));
-}
-
-  function keyLoginStatusText() {
-    // Exactly four states (as requested):
-    // - No login active
-    // - Classic wallet signed login active
-    // - Quantum resistant login active
-    // - Quantum resistant wallet signed login active
-    //
-    const pref = (state.preferredEncMode === "pqc") ? "pqc" : "classic";
-    if (pref === "pqc") {
-      if (state.pqcSeedHex) {
-        return (state.pqcLoginType === "signed")
-          ? "Quantum resistant wallet signed login active"
-          : "Quantum resistant login active";
-      }
-      return "No login active";
-    }
-
-    if (state.classicSeedHex) {
-      return "Classic wallet signed login active";
-    }
-    return "No login active";
-  }
-
-  function renderWalletHeader() {
-    // Updates common UI elements if present on the current page.
-    // Safe to call on any page.
-
-    // Global CSS hook: hide tx/action buttons until a wallet is connected.
-    try {
-      document.body.classList.toggle('wallet-connected', !!state.address);
-    } catch (_) {}
-
-    try {
-      const btn = document.getElementById('btnConnect');
-      if (btn) {
-        const label = state.address ? shortAddr(state.address) : 'CONNECT WALLET';
-        btn.textContent = label;
-        // Keep hover cipher effect stable by updating dataset.plain.
-        btn.dataset.plain = label;
-        btn.dataset.encrypted = '0';
-        btn.classList.remove('is-encrypted');
-        try {
-          btn.setAttribute('aria-label', label);
-          if (state.address) btn.setAttribute('title', String(state.address));
-        } catch (_) {}
-      }
-    } catch (_) {}
-
-    try {
-      const k = document.getElementById('statusKeyLogin');
-      if (k) k.textContent = `KEY LOGIN STATUS: ${keyLoginStatusText()}`;
-    } catch (_) {}
-
-    // Show a "// KEY LOGIN + REGISTRATION" hint link whenever the user is
-    // not "ready" for the currently-selected key mode (Classic/PQC).
-    // Ready = local seed present AND corresponding on-chain pubkey registered.
-    try {
-      const link = document.getElementById('noWalletLink');
-      if (link) {
-        const ZERO32 = "0x" + "00".repeat(32);
-        const classicRegistered = !!(state.classicOnchainPubKeyRef && String(state.classicOnchainPubKeyRef).toLowerCase() !== ZERO32);
-        const pqcRegistered = (state.pqcOnchainPubKeyLen === PQC_PUBKEY_BYTES);
-
-        const pref = (state.preferredEncMode === "pqc") ? "pqc" : "classic";
-        const localOk = (pref === "pqc") ? !!state.pqcSeedHex : !!state.classicSeedHex;
-        const onchainOk = (pref === "pqc") ? pqcRegistered : classicRegistered;
-
-        const needSetup = !(localOk && onchainOk);
-
-        // App flow is now 2 pages: mint.html (Encrypt/Tokenize/View) + marketplace.html.
-        // Always send the user to the Key Login + Registration card.
-        link.href = './mint.html#key-login-card';
-        link.style.display = needSetup ? 'inline-block' : 'none';
-      }
-    } catch (_) {}
-
-    try {
-      const c = document.getElementById('statusContract');
-      if (c) c.textContent = state.contractAddress ? `CONTRACT: ${shortAddr(state.contractAddress)}` : 'CONTRACT: —';
-      const ch = document.getElementById('statusChain');
-      if (ch) {
-        const exp = expectedChainId();
-        const got = state.chainId;
-        if (!got) ch.textContent = 'CHAIN: —';
-        else if (exp && got !== exp) ch.textContent = `CHAIN: ${got} (EXPECTED ${exp})`;
-        else ch.textContent = `CHAIN: ${got}`;
-      }
-      const w = document.getElementById('statusWallet');
-      if (w) w.textContent = `WALLET: ${state.address ? shortAddr(state.address) : '—'}`;
-    } catch (_) {}
-  }
-
-  function bytesLenUtf8(s) {
-    return textEncoder.encode(String(s ?? "")).length;
-  }
-
-  // Title validation should match the Solidity contract constraints:
-  // - UTF-8 byte length: 1..80
-  // - Word count: 1..5
-  // Word separators are ASCII whitespace only: space, tab, \n, \r.
-  //
-  // Returns a sanitized title (trimmed) if valid; throws otherwise.
-  function validateTitleBasic(title) {
-    const t = String(title ?? "").trim();
-    const b = textEncoder.encode(t);
-    if (b.length === 0 || b.length > 80) throw new Error("BAD_TITLE_LEN");
-
-    let words = 0;
-    let inWord = false;
-    for (let i = 0; i < b.length; i++) {
-      const c = b[i];
-      const isSpace = (c === 0x20 || c === 0x09 || c === 0x0a || c === 0x0d);
-      if (isSpace) {
-        if (inWord) inWord = false;
-      } else {
-        if (!inWord) {
-          words++;
-          if (words > 5) throw new Error("TITLE_TOO_MANY_WORDS");
-          inWord = true;
-        }
-      }
-    }
-
-    if (words === 0) throw new Error("BAD_TITLE");
-    return t;
-  }
-
-  function downloadText(filename, text) {
-    const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = filename;
-    a.click();
-    URL.revokeObjectURL(url);
-  }
-
-  // -------- UI: confirm modal (custom button labels) --------
-  // Used to force an explicit acknowledgement for critical user actions
-  // such as key registration and minting.
-  const _confirmModal = {
-    mounted: false,
-    open: false,
-    resolver: null,
-    onKeydown: null,
-  };
-
-  function _ensureConfirmModalMounted() {
-    if (_confirmModal.mounted) return;
-    _confirmModal.mounted = true;
-
-    const backdrop = document.createElement('div');
-    backdrop.id = 'cipnftConfirmModal';
-    backdrop.className = 'cipnft-modal-backdrop';
-    backdrop.innerHTML = `
-      <div class="cipnft-modal" role="dialog" aria-modal="true" aria-labelledby="cipnftConfirmTitle">
-        <div class="cipnft-modal-head">
-          <div class="cipnft-modal-title" id="cipnftConfirmTitle">CONFIRM</div>
-        </div>
-        <div class="cipnft-modal-body" id="cipnftConfirmBody"></div>
-        <div class="cipnft-modal-actions">
-          <button class="btn small" id="cipnftConfirmCancel" type="button">CANCEL</button>
-          <button class="btn small primary" id="cipnftConfirmOk" type="button">OK</button>
-        </div>
-      </div>
-    `;
-    document.body.appendChild(backdrop);
-
-    const btnOk = backdrop.querySelector('#cipnftConfirmOk');
-    const btnCancel = backdrop.querySelector('#cipnftConfirmCancel');
-
-    const close = (result) => {
-      if (!_confirmModal.open) return;
-      _confirmModal.open = false;
-      backdrop.classList.remove('show');
-      document.body.classList.remove('cipnft-modal-open');
-      try {
-        if (_confirmModal.onKeydown) window.removeEventListener('keydown', _confirmModal.onKeydown);
-      } catch (_) {}
-      const r = _confirmModal.resolver;
-      _confirmModal.resolver = null;
-      if (typeof r === 'function') r(!!result);
-    };
-
-    btnOk.addEventListener('click', () => close(true));
-    btnCancel.addEventListener('click', () => close(false));
-    backdrop.addEventListener('click', (e) => {
-      if (e && e.target === backdrop) close(false);
-    });
-
-    // Keep a reference so confirmModal can close on Escape.
-    _confirmModal.onKeydown = (e) => {
-      if (!_confirmModal.open) return;
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        close(false);
-      }
-    };
-
-    // Expose internal close to the confirmModal function via closure.
-    _confirmModal._close = close;
-  }
-
-  /**
-   * Show a confirmation modal with custom button labels.
-   *
-   * @param {Object} opts
-   * @param {string} [opts.title]
-   * @param {string} [opts.messageHtml]
-   * @param {string} [opts.okText]
-   * @param {string} [opts.cancelText]
-   * @returns {Promise<boolean>}
-   */
-  function confirmModal(opts = {}) {
-    _ensureConfirmModalMounted();
-    const backdrop = document.getElementById('cipnftConfirmModal');
-    const titleEl = document.getElementById('cipnftConfirmTitle');
-    const bodyEl = document.getElementById('cipnftConfirmBody');
-    const btnOk = document.getElementById('cipnftConfirmOk');
-    const btnCancel = document.getElementById('cipnftConfirmCancel');
-    if (!backdrop || !titleEl || !bodyEl || !btnOk || !btnCancel) {
-      // Fallback if DOM injection fails.
-      return Promise.resolve(window.confirm(String(opts.messageHtml || opts.title || 'Confirm?')));
-    }
-
-    const title = (opts.title != null && String(opts.title).trim()) ? String(opts.title).trim() : 'CONFIRM';
-    titleEl.textContent = title;
-
-    const msg = (opts.messageHtml != null) ? String(opts.messageHtml) : '';
-    bodyEl.innerHTML = msg;
-
-    btnOk.textContent = (opts.okText != null && String(opts.okText).trim()) ? String(opts.okText).trim() : 'OK';
-    btnCancel.textContent = (opts.cancelText != null && String(opts.cancelText).trim()) ? String(opts.cancelText).trim() : 'CANCEL';
-
-    backdrop.classList.add('show');
-    document.body.classList.add('cipnft-modal-open');
-    _confirmModal.open = true;
-    try { window.addEventListener('keydown', _confirmModal.onKeydown); } catch (_) {}
-    try { btnOk.focus(); } catch (_) {}
-
-    return new Promise((resolve) => {
-      _confirmModal.resolver = resolve;
-    });
+    return window.CIPNFT_CONFIG;
   }
 
   function nativeSymbol() {
@@ -503,480 +207,763 @@ async function chainNowSec() {
     return (typeof s === "string" && s.trim()) ? s.trim() : "L1";
   }
 
+  function chainName() {
+    const s = window.CIPNFT_CONFIG && window.CIPNFT_CONFIG.CHAIN_NAME;
+    return (typeof s === "string" && s.trim()) ? s.trim() : "GenesisL1";
+  }
+
   function expectedChainId() {
     const v = window.CIPNFT_CONFIG && window.CIPNFT_CONFIG.EXPECTED_CHAIN_ID;
-    if (v === null || v === undefined) return null;
+    if (v === null || v === undefined || v === "") return null;
     const n = Number(v);
     return Number.isFinite(n) ? n : null;
   }
 
-  function toEtherString(weiBig) {
-    // Back-compat: returns a decimal string for native-currency wei.
+  // The chain the contract lives on. Ciphertext AAD, the delivery hash and local key storage use
+  // this, never the wallet's current chain (which may be wrong).
+  function contractChainId() {
+    return expectedChainId() || state.readChainId || state.chainId || null;
+  }
+
+  function explorerUrl(kind, value) {
+    const base = window.CIPNFT_CONFIG && window.CIPNFT_CONFIG.EXPLORER_URL;
+    if (!base || !value) return null;
+    const root = String(base).replace(/\/+$/, "");
+    if (!/^https:\/\//i.test(root)) return null;
+    const v = encodeURIComponent(String(value));
+    if (kind === "tx") return `${root}/tx/${v}`;
+    if (kind === "address") return `${root}/address/${v}`;
+    return null;
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Formatting and validation helpers
+  // ---------------------------------------------------------------------------------------------
+  function shortAddr(a) {
+    if (!a) return "—";
+    const s = String(a);
+    return s.length > 12 ? s.slice(0, 6) + "…" + s.slice(-4) : s;
+  }
+
+  function shortHash(h, head = 10, tail = 6) {
+    if (!h) return "—";
+    const s = String(h);
+    return s.length > head + tail + 1 ? s.slice(0, head) + "…" + s.slice(-tail) : s;
+  }
+
+  function formatAmount(wei, maxDecimals = 4) {
     try {
-      return ethers.formatEther(weiBig);
-    } catch {
-      return String(weiBig);
+      const s = ethers.formatEther(BigInt(wei));
+      const [i, f = ""] = s.split(".");
+      const frac = f.replace(/0+$/, "").slice(0, maxDecimals);
+      const int = i.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+      return frac ? `${int}.${frac}` : int;
+    } catch (_) {
+      return String(wei);
     }
   }
 
-  function toNativeString(weiBig) {
-    return toEtherString(weiBig);
+  function parseAmount(text) {
+    const s = String(text == null ? "" : text).trim().replace(/,/g, "");
+    if (!/^\d+(\.\d{1,18})?$/.test(s)) throw coded("BAD_AMOUNT", "Enter an amount like 5 or 2.5.");
+    return ethers.parseEther(s);
   }
 
-  function deriveAAD() {
-    // Bind AEAD to (chainId, contract) so ciphertext cannot be replayed to another contract.
-    if (!state.chainId || !state.contractAddress) return new Uint8Array([]);
-    const packed = ethers.solidityPacked(["uint256", "address"], [state.chainId, state.contractAddress]);
-    return ethers.getBytes(packed);
+  function utf8Len(s) {
+    return textEncoder.encode(String(s == null ? "" : s)).length;
   }
 
-  // -------- Vendor loading (PQC) --------
-  let _mlkem = null;
-  async function getMLKEM() {
-    if (_mlkem) return _mlkem;
-    // Dynamic import keeps Classic mode lightweight.
-    try {
-      // Some environments (or extension sandboxes) do not expose CryptoKey/
-      // FinalizationRegistry as globals. mlkem-wasm expects them.
-      if (typeof globalThis.CryptoKey === "undefined") {
-        globalThis.CryptoKey = class CryptoKey {};
-      }
-      if (typeof globalThis.FinalizationRegistry === "undefined") {
-        globalThis.FinalizationRegistry = class FinalizationRegistry {
-          constructor(_) {}
-          register() {}
-          unregister() {}
-        };
-      }
-      const mod = await import("./vendor/mlkem.js");
-      _mlkem = mod.default;
-      return _mlkem;
-    } catch (e) {
-      throw new Error("ML-KEM module failed to load. Use a local HTTP server (not file://) and ensure vendor/mlkem.js exists.");
+  // Same rules as the contract: 1–80 bytes of UTF-8, 1–5 words separated by ASCII whitespace.
+  function checkTitle(title) {
+    const t = String(title == null ? "" : title).trim();
+    const b = textEncoder.encode(t);
+    let words = 0;
+    let inWord = false;
+    for (let i = 0; i < b.length; i++) {
+      const c = b[i];
+      const space = (c === 0x20 || c === 0x09 || c === 0x0a || c === 0x0d);
+      if (space) inWord = false;
+      else if (!inWord) { words++; inWord = true; }
     }
+    let error = null;
+    if (b.length === 0 || words === 0) error = "Enter a title.";
+    else if (b.length > MAX_TITLE_BYTES) error = `Titles are at most ${MAX_TITLE_BYTES} bytes.`;
+    else if (words > MAX_TITLE_WORDS) error = `Titles are at most ${MAX_TITLE_WORDS} words.`;
+    return { title: t, bytes: b.length, words, ok: !error, error };
   }
 
-  function resolveInjectedProvider() {
-    // If multiple wallets are installed, some inject window.ethereum.providers.
-    // Prefer MetaMask when present; otherwise use the first.
-    const eth = window.ethereum;
-    if (!eth) {
-      // Fallback to EIP-6963 discovery
-      requestEip6963Providers();
-      const list = _eip6963.providers;
-      if (list.length > 0) {
-        const mm = list.find(p => p && p.info && /metamask/i.test(p.info.name || ""));
-        return (mm ? mm.provider : list[0].provider);
-      }
+  function validateTitle(title) {
+    const r = checkTitle(title);
+    if (!r.ok) throw coded("BAD_TITLE", r.error);
+    return r.title;
+  }
+
+  function downloadText(filename, text, type = "text/plain;charset=utf-8") {
+    const blob = new Blob([text], { type });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    a.rel = "noopener";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
+  }
+
+  function nowSec() {
+    return Math.floor(Date.now() / 1000);
+  }
+
+  // Chain time (latest block timestamp) from the public RPC; avoids clock skew.
+  async function chainNowSec() {
+    try {
+      const p = await ensureReadProvider();
+      const b = await p.getBlock("latest");
+      if (b && b.timestamp) return Number(b.timestamp);
+    } catch (_) {}
+    return nowSec();
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Errors
+  // ---------------------------------------------------------------------------------------------
+  const ERROR_HINTS = {
+    "TOS_NOT_ACCEPTED()": "Accept the current Terms first. They bind the buyer and the seller in every sale.",
+    "NOT_CURRENT_TOS()": "These are not the current Terms. Reload the page and accept the current version.",
+    "STALE_DELIVERY()": "This delivery is out of date: the capsule changed owner, title or data after it was made. The seller has to deliver again.",
+    "DELIVERY_MISMATCH()": "The delivery changed after you checked it. Check it again before paying.",
+    "ERASE_IN_PROGRESS()": "This capsule's data is being erased, so it cannot be delivered.",
+    "SELLER_NOT_OWNER()": "The seller no longer owns this capsule.",
+    "NOT_DELIVERED()": "The seller has not delivered the key yet.",
+    "EXPIRED()": "This offer has expired. Reclaim the escrow instead.",
+    "NOT_EXPIRED()": "This offer has not expired yet.",
+    "NOTHING_TO_WITHDRAW()": "There are no credited funds to withdraw.",
+    "TRANSFERS_DISABLED()": "Capsules cannot be transferred directly; they change owner only through a sale.",
+    "NO_PUBKEY_SET()": "Register your Classic encryption key first.",
+    "NO_PQC_PUBKEY()": "Register your post-quantum encryption key first.",
+    "NO_BUYER_PUBKEY()": "A registered Classic encryption key is needed for this capsule.",
+    "NO_BUYER_PQC_PUBKEY()": "A registered post-quantum encryption key is needed for this capsule.",
+    "BUYER_KEY_CHANGED()": "The buyer changed their encryption key after making the offer. They need to make a new offer.",
+    "OFFER_EXISTS()": "You already have an offer on this capsule. Cancel it to make a new one.",
+    "OWNER_CANNOT_OFFER()": "You own this capsule.",
+    "NOT_LISTED()": "This capsule is not listed for sale.",
+    "PRICE_CHANGED()": "The price changed after this offer was made. Unlist the capsule to deliver at the offered amount, or ask the buyer for a new offer.",
+    "NOT_OWNER()": "Only the owner of this capsule can do that.",
+    "NOT_SELLER()": "Only the seller who made this delivery can revoke it.",
+    "NO_OFFER()": "There is no offer from this account on this capsule.",
+    "NO_DELIVERY()": "There is no delivery to revoke.",
+    "NOT_MINTED()": "This capsule does not exist or has been burned.",
+    "INSUFFICIENT_FEE()": "The fee changed. Try again.",
+    "BAD_TITLE_LEN()": "Titles are 1–80 bytes.",
+    "TITLE_TOO_MANY_WORDS()": "Titles are at most 5 words.",
+    "BAD_TITLE()": "Enter a title.",
+    "META_TOO_LARGE()": "Content is limited to 64 KiB.",
+    "PLAINTEXT_TOO_LARGE()": "Content is limited to 64 KiB.",
+    "WITHDRAW_FAILED()": "The destination address did not accept the payment. Choose another address.",
+    "NOT_ADMIN()": "Only the contract admin can do that.",
+    "REENTRANCY()": "The transaction was rejected. Try again."
+  };
+
+  function _extractRevertData(e) {
+    const c = [e && e.data, e && e.data && e.data.data, e && e.info && e.info.error && e.info.error.data,
+      e && e.error && e.error.data, e && e.error && e.error.data && e.error.data.data];
+    for (const v of c) if (typeof v === "string" && v.startsWith("0x")) return v;
+    return null;
+  }
+
+  let _errorIface = null;
+  function revertName(e) {
+    if (e && e.revert && e.revert.signature) return String(e.revert.signature);
+    const data = _extractRevertData(e);
+    if (!data || data.length < 10) return null;
+    try {
+      if (!_errorIface) _errorIface = new ethers.Interface(ABI.concat(LEGACY_ABI_V10).filter(f => f.startsWith("error ")));
+      const parsed = _errorIface.parseError(data);
+      return parsed ? parsed.signature : null;
+    } catch (_) {
       return null;
     }
+  }
 
-    if (Array.isArray(eth.providers) && eth.providers.length > 0) {
-      const mm = eth.providers.find(p => p && p.isMetaMask);
-      return mm || eth.providers[0];
+  function isUserRejected(e) {
+    if (!e) return false;
+    if (e.code === "ACTION_REJECTED" || e.code === 4001) return true;
+    if (e.info && e.info.error && e.info.error.code === 4001) return true;
+    return /user (rejected|denied)|rejected the request/i.test(String(e.message || ""));
+  }
+
+  function fmtErr(e) {
+    if (!e) return "Something went wrong.";
+    if (isUserRejected(e)) return "You cancelled the request in your wallet.";
+    const name = revertName(e);
+    if (name === "BAD_EXPIRY()") {
+      const days = state.maxOfferDurationSec ? Math.floor(state.maxOfferDurationSec / 86400) : null;
+      return days ? `Choose an expiry between now and ${days} days from now.` : "Choose an expiry in the future.";
     }
-    return eth;
+    if (name === "BAD_VALUE()") {
+      return `The price must be at least ${formatAmount(state.minOfferPriceWei)} ${nativeSymbol()}, and an offer must match the listed price.`;
+    }
+    if (name && ERROR_HINTS[name]) return ERROR_HINTS[name];
+    if (name) return `The contract rejected this transaction (${name.replace("()", "")}).`;
+    if (e.code === "INSUFFICIENT_FUNDS" || /insufficient funds/i.test(String(e.message || ""))) {
+      return `Your wallet does not have enough ${nativeSymbol()} for this transaction and its gas.`;
+    }
+    if (e.code === "NETWORK_ERROR") return "The network changed or could not be reached. Try again.";
+    if (typeof e.code === "string" && /^[A-Z_]+$/.test(e.code) && e.message && !e.shortMessage) return String(e.message);
+    return String(e.shortMessage || e.message || e);
   }
 
-  function providerLabel(p) {
-    if (!p) return "unknown";
-    if (p.isMetaMask) return "metamask";
-    if (p.isRabby) return "rabby";
-    if (p.isCoinbaseWallet) return "coinbase";
-    if (p.isBraveWallet) return "brave";
-    return "wallet";
+  // ---------------------------------------------------------------------------------------------
+  // Wallet discovery (EIP-6963, with window.ethereum as fallback)
+  // ---------------------------------------------------------------------------------------------
+  const _announced = [];   // { info, provider }
+  function _onAnnounce(event) {
+    const d = event && event.detail;
+    if (!d || !d.provider || !d.info) return;
+    const key = d.info.uuid || d.info.rdns || d.info.name;
+    if (_announced.some(x => (x.info.uuid || x.info.rdns || x.info.name) === key || x.provider === d.provider)) return;
+    _announced.push(d);
+    emit("cipnft:wallets", { count: _announced.length });
+  }
+  try {
+    window.addEventListener("eip6963:announceProvider", _onAnnounce);
+    window.dispatchEvent(new Event("eip6963:requestProvider"));
+  } catch (_) {}
+
+  function _safeIcon(icon) {
+    const s = String(icon || "");
+    return /^data:image\/(svg\+xml|png|webp|jpeg|gif)[;,]/i.test(s) ? s : null;
   }
 
-  // -------- Wallet + contract --------
-  async function init() {
-    assertConfig();
+  function listWallets() {
+    const out = _announced.map(d => ({
+      id: d.info.rdns || d.info.uuid || d.info.name,
+      name: String(d.info.name || "Wallet").slice(0, 40),
+      icon: _safeIcon(d.info.icon),
+      provider: d.provider
+    }));
+    if (window.ethereum && !out.some(w => w.provider === window.ethereum)) {
+      out.push({ id: "injected", name: _walletLabel(window.ethereum), icon: null, provider: window.ethereum });
+    }
+    return out;
+  }
 
-    if (window.sodium && sodium.ready) {
-      await sodium.ready;
+  function _walletLabel(p) {
+    if (!p) return "Wallet";
+    if (p.isRabby) return "Rabby";
+    if (p.isCoinbaseWallet) return "Coinbase Wallet";
+    if (p.isBraveWallet) return "Brave Wallet";
+    if (p.isTrust || p.isTrustWallet) return "Trust Wallet";
+    if (p.isMetaMask) return "MetaMask";
+    return "Browser wallet";
+  }
+
+  function hasWallet() {
+    return listWallets().length > 0;
+  }
+
+  function _pickWallet(id) {
+    const list = listWallets();
+    if (!list.length) return null;
+    let want = id;
+    if (!want) {
+      try { want = localStorage.getItem("cipnft:wallet"); } catch (_) {}
+    }
+    const chosen = (want && list.find(w => w.id === want)) ||
+      list.find(w => w.provider === window.ethereum) || list[0];
+    return chosen;
+  }
+
+  // Links that open this page inside a mobile wallet's browser.
+  function walletDeepLinks() {
+    const host = location.host;
+    const path = location.pathname + location.search + location.hash;
+    return [
+      { name: "MetaMask", href: "https://metamask.app.link/dapp/" + host + (path.startsWith("/") ? path : "/" + path) },
+      { name: "Trust Wallet", href: "https://link.trustwallet.com/open_url?coin_id=60&url=" + encodeURIComponent(location.href) }
+    ];
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Initialisation and public reads (over the RPC, so pages work without a wallet)
+  // ---------------------------------------------------------------------------------------------
+  // Contracts the site can use: CONTRACT_ADDRESS (current) and earlier deployments listed in
+  // PREVIOUS_CONTRACTS, so capsules made there stay reachable. The choice is kept in this browser;
+  // a link with ?contract=0x... selects a listed contract.
+  const CONTRACT_CHOICE_KEY = "cipnft:contract";
+
+  function contractChoices() {
+    const c = cfg();
+    const list = [{ address: c.CONTRACT_ADDRESS, label: c.CONTRACT_LABEL || "Current contract", current: true }];
+    for (const p of (Array.isArray(c.PREVIOUS_CONTRACTS) ? c.PREVIOUS_CONTRACTS : [])) {
+      if (p && p.address) list.push({ address: p.address, label: p.label || "Previous contract", current: false });
+    }
+    const out = [];
+    for (const x of list) {
+      try { out.push({ address: ethers.getAddress(String(x.address)), label: String(x.label), current: x.current }); } catch (_) {
+        if (x.current) throw new Error("CONTRACT_ADDRESS in config.js is not a valid address.");
+      }
+    }
+    return out;
+  }
+
+  function _chosenContract(choices) {
+    const find = (a) => a ? choices.find(x => x.address.toLowerCase() === String(a).toLowerCase()) : null;
+    let fromUrl = null, stored = null;
+    try { fromUrl = find(new URLSearchParams(location.search).get("contract")); } catch (_) {}
+    if (fromUrl) {
+      try { if (fromUrl.current) localStorage.removeItem(CONTRACT_CHOICE_KEY); else localStorage.setItem(CONTRACT_CHOICE_KEY, fromUrl.address); } catch (_) {}
+      return fromUrl;
+    }
+    try { stored = find(localStorage.getItem(CONTRACT_CHOICE_KEY)); } catch (_) {}
+    return stored || choices[0];   // an unlisted address, in the link or stored, is ignored
+  }
+
+  // Switch contract and reload the page (all state is per contract).
+  function selectContract(address) {
+    const hit = contractChoices().find(x => x.address.toLowerCase() === String(address || "").toLowerCase());
+    if (!hit) throw coded("BAD_CONTRACT", "That contract is not listed in config.js.");
+    try { if (hit.current) localStorage.removeItem(CONTRACT_CHOICE_KEY); else localStorage.setItem(CONTRACT_CHOICE_KEY, hit.address); } catch (_) {}
+    const u = new URL(location.href);
+    if (u.searchParams.has("contract")) {
+      u.searchParams.delete("contract");
+      location.replace(u.toString());
     } else {
-      throw new Error("libsodium not loaded");
+      location.reload();   // replacing with the same URL would only move to its #fragment
     }
-    if (!window.ethers) throw new Error("ethers not loaded");
+  }
 
-    try {
-      state.contractAddress = ethers.getAddress(window.CIPNFT_CONFIG.CONTRACT_ADDRESS);
-    } catch (e) {
-      throw new Error("Invalid CONTRACT_ADDRESS in config.js");
-    }
-    if (state.contractAddress === ethers.ZeroAddress) {
-      // Keep the UI runnable, but make the error obvious at the point of use.
-      state.contractOk = false;
-      console.warn(
-        "CIPNFT: CONTRACT_ADDRESS is still the zero address. Edit web/config.js and set CIPNFT_CONFIG.CONTRACT_ADDRESS to your deployed contract."
-      );
-    }
-    state.contractAddr = state.contractAddress;
+  async function init() {
+    if (state.ready) return state;
+    cfg();
+    if (!window.ethers) throw new Error("ethers did not load.");
+    if (!window.sodium) throw new Error("libsodium did not load.");
+    await sodium.ready;
+    const chosen = _chosenContract(contractChoices());
+    state.contractAddress = chosen.address;
+    state.contractIsCurrent = chosen.current;
+    state.contractLabel = chosen.label;
+    if (state.contractAddress === ethers.ZeroAddress) state.contractOk = false;
     state.ready = true;
     return state;
   }
 
-  // -------- Read-only RPC (public reads) --------
   async function ensureReadProvider() {
     if (state.readProvider) return state.readProvider;
-
-    const url = (window.CIPNFT_CONFIG && window.CIPNFT_CONFIG.RPC_URL)
-      ? String(window.CIPNFT_CONFIG.RPC_URL)
-      : "";
-    if (!url) {
-      throw new Error(
-        "Missing CIPNFT_CONFIG.RPC_URL in config.js (needed for RPC default reads)."
-      );
-    }
-
-    // ethers v6 JsonRpcProvider is appropriate for public reads.
-    state.readProvider = new ethers.JsonRpcProvider(url);
+    await init();
+    const url = String(cfg().RPC_URL || "");
+    if (!url) throw new Error("RPC_URL is missing in config.js.");
+    const exp = expectedChainId();
+    // A static network saves a chain-id round trip before every request; the chain is checked once here.
+    state.readProvider = exp
+      ? new ethers.JsonRpcProvider(url, exp, { staticNetwork: true })
+      : new ethers.JsonRpcProvider(url);
     try {
-      const net = await state.readProvider.getNetwork();
-      state.readChainId = Number(net.chainId);
-      // If wallet isn't connected yet, show chainId from RPC.
-      if (!state.chainId) state.chainId = state.readChainId;
-    } catch (_) {}
+      const actual = Number(await state.readProvider.send("eth_chainId", []));
+      state.readChainId = actual;
+      if (exp && actual !== exp) state.readError = `The configured RPC is on chain ${actual}, not ${exp}.`;
+    } catch (_) {
+      state.readChainId = exp;
+    }
     return state.readProvider;
   }
 
   async function getReadContract() {
     if (state.readContract) return state.readContract;
-    await init();
     const p = await ensureReadProvider();
     state.readContract = new ethers.Contract(state.contractAddress, ABI, p);
     return state.readContract;
   }
 
-  async function ensureProvider() {
-    let injected = resolveInjectedProvider();
-    // If a wallet uses EIP-6963 without window.ethereum, it may announce asynchronously.
-    if (!injected && !_eip6963.providers.length) {
-      requestEip6963Providers();
-      await new Promise(r => setTimeout(r, 60));
-      injected = resolveInjectedProvider();
-    }
-    if (!injected) throw new Error("No injected wallet found. Install a wallet extension.");
-    state.eip1193 = injected;
-    state.walletLabel = providerLabel(injected);
-    if (!state.provider) state.provider = new ethers.BrowserProvider(injected);
-    // best-effort chainId fetch (works without requesting accounts)
+  async function getContractVersion() {
+    if (state.contractVersion) return state.contractVersion;
+    const c = await getReadContract();
     try {
-      const net = await state.provider.getNetwork();
-      state.chainId = Number(net.chainId);
-    } catch (_) {}
-    return state.provider;
+      state.contractVersion = String(await c.VERSION());
+    } catch (e) {
+      // v1.0 has no VERSION(): the call reverts or returns no data. Network errors are not cached.
+      if (e && (e.code === "CALL_EXCEPTION" || e.code === "BAD_DATA")) state.contractVersion = "1.0";
+      else throw e;
+    }
+    return state.contractVersion;
   }
 
-  async function assertContractDeployed() {
-    await ensureProvider();
-    const code = await state.provider.getCode(state.contractAddress);
+  async function isV11() {
+    return (await getContractVersion()) !== "1.0";
+  }
+
+  function _legacyContract(runner) {
+    return new ethers.Contract(state.contractAddress, LEGACY_ABI_V10, runner);
+  }
+
+  function _ov(blockTag) {
+    return blockTag != null ? { blockTag } : {};
+  }
+
+  // Protocol parameters and the connected account's status (Terms, registered keys).
+  async function refreshOnchain() {
+    await init();
+    const p = await ensureReadProvider();
+    let code;
+    try {
+      code = await p.getCode(state.contractAddress);
+    } catch (e) {
+      state.readError = "The network could not be reached.";
+      throw coded("RPC_UNREACHABLE", "The GenesisL1 RPC could not be reached. Check your connection and try again.");
+    }
     if (!code || code === "0x") {
       state.contractOk = false;
-      const cid = state.chainId ? String(state.chainId) : "?";
-      throw new Error(
-        `No CIPNFT contract deployed at ${state.contractAddress} on chainId ${cid}. ` +
-        `Switch network in your wallet or update web/config.js.`
-      );
+      state.readError = "No CIPNFT contract at the configured address.";
+      throw coded("NO_CONTRACT", `No CIPNFT contract was found at ${state.contractAddress} on chain ${state.readChainId || "?"}.`);
     }
     state.contractOk = true;
-  }
+    state.readError = null;
+    const c = await getReadContract();
+    const [adm, tv, pb, ff, md, mp] = await Promise.all([
+      c.admin(), c.tosVersionCurrent(), c.perByteFeeWei(), c.flatMintFeeWei(), c.maxOfferDurationSec(), c.minOfferPriceWei()
+    ]);
+    state.admin = adm;
+    state.tosVersionCurrent = Number(tv);
+    state.perByteFeeWei = BigInt(pb);
+    state.flatMintFeeWei = BigInt(ff);
+    state.maxOfferDurationSec = Number(md);
+    state.minOfferPriceWei = BigInt(mp);
+    await getContractVersion().catch(() => null);
 
-  async function connectWallet() {
-    // Mobile UX: if the user opens CIPNFT in a regular mobile browser (Chrome/Safari),
-    // there may be no injected provider at all. In that case, "Connect Wallet" must
-    // deep-link into a wallet app (MetaMask / Trust / etc.) to actually work.
-    try {
-      await ensureProvider();
-    } catch (e) {
-      const ua = String(navigator.userAgent || "");
-      const isMobile = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(ua);
-      if (isMobile) {
-        const host = location.host;
-        const path = location.pathname + location.search + location.hash;
-        // MetaMask deep-link format: https://metamask.app.link/dapp/<domain>/<path>
-        // Note: path must not be URL-encoded as a whole; MM expects literal slashes.
-        const mm = "https://metamask.app.link/dapp/" + host + (path.startsWith("/") ? path : ("/" + path));
-        // Trust Wallet deep-link (best effort).
-        const tw = "https://link.trustwallet.com/open_url?coin_id=60&url=" + encodeURIComponent(location.href);
-
-        // Show a clear instruction and open MetaMask deep-link.
-        alert(
-          "No injected wallet was found in this browser.\n\n" +
-          "To connect on mobile, open this page inside a wallet app (MetaMask / Trust Wallet), or install MetaMask and use the deep link.\n\n" +
-          "Opening MetaMask…"
-        );
-        // Prefer MetaMask; user can copy/paste the Trust link if needed.
-        try { window.location.href = mm; } catch (_) { window.open(mm, "_blank"); }
-
-        // Also expose links in console for power users.
-        console.log("MetaMask deep link:", mm);
-        console.log("Trust Wallet link:", tw);
-        return state;
+    if (state.address) {
+      const [accepted, pk, pq] = await Promise.all([
+        c.tosAccepted(state.address, state.tosVersionCurrent).catch(() => false),
+        c.encryptionPubKey(state.address).catch(() => null),
+        c.pqcPubKey(state.address).catch(() => null)
+      ]);
+      state.tosAcceptedCurrent = !!accepted;
+      state.classicOnchainPubKey = (pk && String(pk).toLowerCase() !== ZERO32) ? String(pk).toLowerCase() : null;
+      if (pq) {
+        const b = ethers.getBytes(pq);
+        state.pqcOnchainPubKeyLen = b.length;
+        state.pqcOnchainPubKeyHash = b.length === PQC_PUBKEY_BYTES ? ethers.keccak256(b) : null;
+      } else {
+        state.pqcOnchainPubKeyLen = null;
+        state.pqcOnchainPubKeyHash = null;
       }
-      throw e;
-    }
-    try {
-      await state.provider.send("eth_requestAccounts", []);
-    } catch (e) {
-      // If multiple wallets are installed, MetaMask may fail to inject. This is outside
-      // the dapp, but we can provide a clearer message.
-      throw new Error(
-        "Wallet connection failed. If you have multiple wallet extensions installed, disable all but one (e.g., MetaMask), then reload." +
-        "\n\nOriginal: " + fmtErr(e)
-      );
-    }
-    state.signer = await state.provider.getSigner();
-    state.address = await state.signer.getAddress();
-    const net = await state.provider.getNetwork();
-    state.chainId = Number(net.chainId);
-    state.contract = new ethers.Contract(state.contractAddress, ABI, state.signer);
-
-    // Do not hard-fail connection just because the contract isn't on this chain.
-    // We still want the UI to show the connected address and then display a clear
-    // error explaining the missing deployment / wrong network.
-    try {
-      await assertContractDeployed();
-    } catch (e) {
-      // keep state.contractOk=false; caller can surface message
-      state.contractOk = false;
-    }
-
-    // attempt to auto-load stored seeds
-    loadClassicSeedFromStorage();
-    loadPqcSeedFromStorage();
-
-    // Only attempt to read protocol state if the contract is actually deployed.
-    if (state.contractOk) {
-      await refreshOnchain();
+    } else {
+      state.tosAcceptedCurrent = false;
+      state.classicOnchainPubKey = null;
+      state.pqcOnchainPubKeyLen = null;
+      state.pqcOnchainPubKeyHash = null;
     }
     return state;
   }
 
-  async function autoConnectIfAuthorized() {
-    // Attempts to restore a prior connection without prompting.
-    // Uses eth_accounts (no popup). Safe to call on every page load.
-    await ensureProvider();
-    let accounts = [];
-    try {
-      accounts = await state.provider.send("eth_accounts", []);
-    } catch (_) {
-      accounts = [];
-    }
-    if (!accounts || accounts.length === 0) {
-      // Still load locally-stored seeds for login status.
-      loadClassicSeedFromStorage();
-      loadPqcSeedFromStorage();
-      renderWalletHeader();
-      return false;
-    }
+  // ---------------------------------------------------------------------------------------------
+  // Wallet connection
+  // ---------------------------------------------------------------------------------------------
+  const _attached = new WeakSet();
+  function _attachWalletEvents(p) {
+    if (!p || typeof p.on !== "function" || _attached.has(p)) return;
+    _attached.add(p);
+    p.on("accountsChanged", (accts) => { _onAccountsChanged(accts).catch(() => {}); });
+    p.on("chainChanged", (hex) => { _onChainChanged(hex).catch(() => {}); });
+  }
 
-    try {
-      state.signer = await state.provider.getSigner();
-      state.address = await state.signer.getAddress();
-    } catch (_) {
-      // Some wallets may return accounts but still block getSigner without a request.
-      renderWalletHeader();
-      return false;
-    }
-
-    const net = await state.provider.getNetwork();
-    state.chainId = Number(net.chainId);
+  async function _bindSigner() {
+    // ethers fixes the network per BrowserProvider, so a new one is made after a chain change.
+    state.provider = new ethers.BrowserProvider(state.eip1193);
+    state.provider.pollingInterval = 1500;   // receipts arrive sooner than with the 4 s default
+    state.signer = await state.provider.getSigner();
+    state.address = ethers.getAddress(await state.signer.getAddress());
+    state.chainId = Number((await state.provider.getNetwork()).chainId);
     state.contract = new ethers.Contract(state.contractAddress, ABI, state.signer);
+  }
 
-    // Auto-load stored seeds + login types
-    loadClassicSeedFromStorage();
-    loadPqcSeedFromStorage();
+  function _clearIdentity() {
+    state.provider = null;
+    state.signer = null;
+    state.address = null;
+    state.contract = null;
+    _clearClassicInMemory();
+    _clearPqcInMemory();
+    state.tosAcceptedCurrent = false;
+    state.classicOnchainPubKey = null;
+    state.pqcOnchainPubKeyHash = null;
+    state.pqcOnchainPubKeyLen = null;
+  }
 
-    // Best-effort contract check + state refresh
+  // "Disconnect" is remembered: the page stays disconnected, even across reloads and wallet
+  // account switches, until the user connects again.
+  function _userDisconnected() {
+    try { return localStorage.getItem("cipnft:disconnected") === "1"; } catch (_) { return false; }
+  }
+
+  async function _onAccountsChanged(accts) {
+    if (!state.address && _userDisconnected()) return;
+    const next = accts && accts[0] ? String(accts[0]) : null;
+    if (next && state.address && next.toLowerCase() === state.address.toLowerCase()) return;
+    _clearIdentity();
+    if (next) {
+      try {
+        await _bindSigner();
+        _loadSeeds();
+        await refreshOnchain().catch(() => {});
+      } catch (_) {}
+    }
+    emit("cipnft:wallet", { reason: next ? "account" : "disconnect" });
+  }
+
+  async function _onChainChanged(hex) {
+    const id = parseInt(String(hex), 16);
+    state.chainId = Number.isFinite(id) ? id : state.chainId;
+    if (state.address && state.eip1193) {
+      try { await _bindSigner(); } catch (_) {}
+    } else {
+      state.provider = null;
+    }
+    emit("cipnft:wallet", { reason: "chain" });
+  }
+
+  function isWrongChain() {
+    const exp = expectedChainId();
+    return !!(state.address && exp && state.chainId && state.chainId !== exp);
+  }
+
+  async function connectWallet(walletId) {
+    await init();
+    const w = _pickWallet(walletId);
+    if (!w) throw coded("NO_WALLET", "No browser wallet was found.");
+    state.eip1193 = w.provider;
+    state.walletName = w.name;
+    _attachWalletEvents(w.provider);
     try {
-      await assertContractDeployed();
-      await refreshOnchain();
-    } catch (_) {}
+      await w.provider.request({ method: "eth_requestAccounts" });
+    } catch (e) {
+      if (isUserRejected(e)) throw coded("ACTION_REJECTED", "You cancelled the connection in your wallet.");
+      throw e;
+    }
+    await _bindSigner();
+    try { localStorage.setItem("cipnft:wallet", w.id); localStorage.removeItem("cipnft:disconnected"); } catch (_) {}
+    _loadSeeds();
+    await refreshOnchain().catch(() => {});
+    emit("cipnft:wallet", { reason: "connect" });
+    return state;
+  }
 
-    renderWalletHeader();
+  // Restore a previous connection without a wallet prompt.
+  async function autoConnectIfAuthorized() {
+    if (_userDisconnected()) return false;
+    const w = _pickWallet();
+    if (!w) return false;
+    state.eip1193 = w.provider;
+    state.walletName = w.name;
+    _attachWalletEvents(w.provider);
+    let accounts = [];
+    try { accounts = await w.provider.request({ method: "eth_accounts" }); } catch (_) {}
+    if (!accounts || !accounts.length) return false;
+    try {
+      await _bindSigner();
+    } catch (_) {
+      return false;
+    }
+    _loadSeeds();
     return true;
   }
 
-  async function bootstrap() {
-    // Convenience helper used by page scripts.
-    // 1) Initializes crypto dependencies
-    // 2) Restores local key-login state (from localStorage)
-    // 3) Restores a prior wallet connection without prompting (eth_accounts)
-    await init();
+  function disconnect() {
+    // Wallets have no standard "disconnect"; forget the session in this page.
+    _clearIdentity();
+    try { localStorage.removeItem("cipnft:wallet"); localStorage.setItem("cipnft:disconnected", "1"); } catch (_) {}
+    emit("cipnft:wallet", { reason: "disconnect" });
+  }
 
-    // Always prefer RPC for read-only bootstrapping (works without a wallet).
+  function chainParams() {
+    const exp = expectedChainId();
+    if (!exp) return null;
+    const c = cfg();
+    const p = {
+      chainId: "0x" + exp.toString(16),
+      chainName: chainName(),
+      nativeCurrency: { name: nativeSymbol(), symbol: nativeSymbol(), decimals: 18 },
+      rpcUrls: [String(c.WALLET_RPC_URL || c.RPC_URL)]
+    };
+    if (c.EXPLORER_URL) p.blockExplorerUrls = [String(c.EXPLORER_URL)];
+    return p;
+  }
+
+  async function switchToExpectedChain() {
+    const exp = expectedChainId();
+    if (!exp || !state.eip1193) return;
+    const hex = "0x" + exp.toString(16);
     try {
-      await ensureReadProvider();
-      if (state.readChainId && !state.chainId) state.chainId = state.readChainId;
-    } catch (_) {}
+      await state.eip1193.request({ method: "wallet_switchEthereumChain", params: [{ chainId: hex }] });
+    } catch (e) {
+      const code = e && (e.code || (e.data && e.data.originalError && e.data.originalError.code));
+      if (code === 4902 || /unrecognized chain|not been added/i.test(String(e && e.message))) {
+        await state.eip1193.request({ method: "wallet_addEthereumChain", params: [chainParams()] });
+      } else if (isUserRejected(e)) {
+        throw coded("ACTION_REJECTED", `Switch your wallet to ${chainName()} to continue.`);
+      } else {
+        throw e;
+      }
+    }
+    if (state.address) await _bindSigner();
+    emit("cipnft:wallet", { reason: "chain" });
+  }
 
-    // Wallet is optional; attempt non-interactive discovery if present.
-    try { await ensureProvider(); } catch (_) {}
+  // Connected, on the right chain, contract present: ready to send transactions.
+  async function ensureWritable() {
+    await init();
+    if (!state.address || !state.signer) await connectWallet();
+    if (isWrongChain()) await switchToExpectedChain();
+    if (isWrongChain()) throw coded("WRONG_CHAIN", `Switch your wallet to ${chainName()} to continue.`);
+    if (state.contractOk !== true) await refreshOnchain();
+  }
 
-    // Load UX preference for "active" key-login mode (classic vs pqc).
-    loadPreferredEncModeFromStorage();
-
+  async function bootstrap() {
+    await init();
+    try { await ensureReadProvider(); } catch (_) {}
+    // Give EIP-6963 wallets a moment to announce themselves.
+    if (!window.ethereum && !_announced.length) await new Promise(r => setTimeout(r, 120));
     try { await autoConnectIfAuthorized(); } catch (_) {}
-    renderWalletHeader();
+    _loadPreferredEncMode();
+    try { await refreshOnchain(); } catch (_) {}
+    emit("cipnft:wallet", { reason: "bootstrap" });
     return state;
   }
 
-  async function refreshOnchain() {
-    // IMPORTANT: Public reads MUST default to RPC (read provider), not the injected wallet.
-    // This ensures the marketplace/terms load even when no wallet is present or the wallet
-    // is on the wrong chain.
-    await init();
-    const p = await ensureReadProvider();
+  // Send a transaction and wait for it; reports progress with "cipnft:tx" events.
+  async function _tx(label, send) {
+    await ensureWritable();
+    const tx = await send(state.contract);
+    emit("cipnft:tx", { stage: "sent", label, hash: tx.hash });
+    const receipt = await tx.wait();
+    if (!receipt || receipt.status !== 1) throw coded("TX_FAILED", `${label} failed on-chain.`);
+    emit("cipnft:tx", { stage: "confirmed", label, hash: tx.hash });
+    return { hash: tx.hash, receipt };
+  }
 
-    // Verify deployment exists on the RPC chain.
-    try {
-      const code = await p.getCode(state.contractAddress);
-      if (!code || code === "0x") {
-        state.contractOk = false;
-        const cid = state.readChainId ? String(state.readChainId) : "?";
-        throw new Error(
-          `No CIPNFT contract deployed at ${state.contractAddress} on RPC chainId ${cid}. ` +
-          `Update web/config.js or point RPC_URL to the correct GenesisL1 RPC.`
-        );
-      }
-      state.contractOk = true;
-    } catch (e) {
-      // If getCode itself fails (CORS / network), surface a clearer hint.
-      if (!state.contractOk) {
-        throw new Error(
-          "Failed to reach RPC or read contract code. If this happens only on your HTTPS domain, " +
-          "your RPC must be HTTPS and must allow browser CORS (Access-Control-Allow-Origin).\n\n" +
-          fmtErr(e)
-        );
-      }
-    }
-
+  // ---------------------------------------------------------------------------------------------
+  // Terms
+  // ---------------------------------------------------------------------------------------------
+  async function getTosText(version) {
     const c = await getReadContract();
-
-    let adm;
-    try {
-      adm = await c.admin();
-    } catch (e) {
-      throw new Error("Failed to read contract state over RPC. Is this the correct CIPNFT deployment for this UI/ABI?\n\n" + fmtErr(e));
-    }
-    const tv = await c.tosVersionCurrent();
-    const th = await c.tosHash(tv);
-    const pb = await c.perByteFeeWei();
-    const ff = await c.flatMintFeeWei();
-    const md = await c.maxOfferDurationSec();
-    const mp = await c.minOfferPriceWei();
-    state.admin = adm;
-    state.tosVersionCurrent = Number(tv);
-    state.tosHashCurrent = th;
-    state.perByteFeeWei = BigInt(pb.toString());
-    state.flatMintFeeWei = BigInt(ff.toString());
-    state.maxOfferDurationSec = Number(md);
-    state.minOfferPriceWei = BigInt(mp.toString());
-
-    if (state.address) {
-      const ok = await c.tosAccepted(state.address, state.tosVersionCurrent);
-      state.tosAcceptedCurrent = !!ok;
-
-      // Cache on-chain key registration status for the connected wallet.
-      // This is used to keep the UI logic honest: "ready" means the user has
-      // both a local key (seed) AND a registered public key on-chain.
-      try {
-        const pkRef = await c.encryptionPubKey(state.address);
-        state.classicOnchainPubKeyRef = pkRef;
-      } catch (_) {
-        state.classicOnchainPubKeyRef = null;
-      }
-
-      try {
-        const pk2 = await c.pqcPubKey(state.address);
-        const bytes = ethers.getBytes(pk2);
-        state.pqcOnchainPubKeyLen = bytes.length;
-      } catch (_) {
-        state.pqcOnchainPubKeyLen = null;
-      }
-    } else {
-      state.classicOnchainPubKeyRef = null;
-      state.pqcOnchainPubKeyLen = null;
-    }
-    return state;
+    const v = version || state.tosVersionCurrent || Number(await c.tosVersionCurrent());
+    return { version: Number(v), text: String(await c.tosText(v)), hash: String(await c.tosHash(v)) };
   }
 
   async function acceptCurrentTos() {
-    if (!state.contract || !state.signer) throw new Error("Connect wallet first.");
+    await ensureWritable();
     await refreshOnchain();
     const v = state.tosVersionCurrent;
-    const tx = await state.contract.acceptTos(v);
-    await tx.wait();
+    const r = await _tx(`Accept Terms v${v}`, c => c.acceptTos(v));
     await refreshOnchain();
-    return tx.hash;
+    return r;
   }
 
-  // -------- Local storage keys --------
-  function _lsKey(kind) {
+  // Make sure the current Terms are accepted (asks first). v1.1 requires them for offers and
+  // deliveries; every version requires them for minting (pass always=true).
+  async function ensureTosAccepted(actionLabel, always = false) {
+    if (!always && !(await isV11())) return;
+    await refreshOnchain();
+    if (state.tosAcceptedCurrent) return;
+    const v = state.tosVersionCurrent;
+    const ok = await hooks.confirm({
+      title: `Accept the Terms (version ${v})`,
+      body: `${actionLabel} needs your on-chain acceptance of the current CIPNFT Terms. They bind the buyer and the seller in every sale, including a buyer who withdraws after receiving a delivery.`,
+      links: [{ href: "./terms.html", text: "Read the Terms" }],
+      okText: "Accept Terms",
+      cancelText: "Not now"
+    });
+    if (!ok) throw coded("TOS_DECLINED", "The Terms were not accepted.");
+    await acceptCurrentTos();
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Local key storage
+  // ---------------------------------------------------------------------------------------------
+  function _lsKey(kind, chainId) {
     const addr = (state.address || "0x0").toLowerCase();
-    const chain = String(state.chainId || 0);
+    const chain = String(chainId != null ? chainId : (contractChainId() || 0));
     const ca = (state.contractAddress || "0x0").toLowerCase();
     return `cipnft:${kind}:${chain}:${ca}:${addr}`;
   }
 
-  // A global (non-identity-bound) localStorage key for UX preference.
-  // This allows the UI to remember whether the user currently treats
-  // Classic vs Quantum-resistant as the "active" key-login mode.
-  function _lsPrefEncModeKey() {
-    const chain = String(state.chainId || 0);
-    const ca = (state.contractAddress || "0x0").toLowerCase();
-    return `cipnft:preferredEncMode:${chain}:${ca}`;
+  function _lsGet(kind) {
+    try {
+      const v = localStorage.getItem(_lsKey(kind));
+      if (v != null) return v;
+      // Keys saved while the wallet was on another chain (older client) are still found.
+      if (state.chainId && state.chainId !== contractChainId()) return localStorage.getItem(_lsKey(kind, state.chainId));
+    } catch (_) {}
+    return null;
   }
 
-  function loadPreferredEncModeFromStorage() {
+  function _lsSet(kind, value) {
+    try { localStorage.setItem(_lsKey(kind), value); } catch (_) {}
+  }
+
+  function _lsDel(kind) {
     try {
-      const v = localStorage.getItem(_lsPrefEncModeKey());
+      localStorage.removeItem(_lsKey(kind));
+      if (state.chainId && state.chainId !== contractChainId()) localStorage.removeItem(_lsKey(kind, state.chainId));
+    } catch (_) {}
+  }
+
+  function _prefKey() {
+    return `cipnft:preferredEncMode:${contractChainId() || 0}:${(state.contractAddress || "0x0").toLowerCase()}`;
+  }
+
+  function _loadPreferredEncMode() {
+    try {
+      const v = localStorage.getItem(_prefKey());
       if (v === "classic" || v === "pqc") state.preferredEncMode = v;
-    } catch {}
+    } catch (_) {}
   }
 
   function setPreferredEncMode(mode) {
-    const m = String(mode || "").toLowerCase();
-    if (m !== "classic" && m !== "pqc") return;
-    state.preferredEncMode = m;
-    try { localStorage.setItem(_lsPrefEncModeKey(), m); } catch {}
-    renderWalletHeader();
+    if (mode !== "classic" && mode !== "pqc") return;
+    state.preferredEncMode = mode;
+    try { localStorage.setItem(_prefKey(), mode); } catch (_) {}
   }
 
-  // -------- Classic (X25519) key management --------
+  function _loadSeeds() {
+    _loadClassicSeed();
+    _loadPqcSeed();
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Classic (X25519) key
+  // ---------------------------------------------------------------------------------------------
   function _setClassicFromSeedBytes(seed32, loginType) {
-    if (!(seed32 instanceof Uint8Array) || seed32.length !== 32) throw new Error("Classic seed must be 32 bytes");
+    if (!(seed32 instanceof Uint8Array) || seed32.length !== 32) throw coded("BAD_SEED", "A Classic seed is 32 bytes (64 hex characters).");
     const kp = sodium.crypto_box_seed_keypair(seed32);
     state.classicSeedHex = ethers.hexlify(seed32);
-    state.classicLoginType = loginType || state.classicLoginType || "signed";
+    state.classicLoginType = loginType || "signed";
     state.classicEncPublicKey = kp.publicKey;
     state.classicEncPrivateKey = kp.privateKey;
-    // legacy aliases
-    state.seedHex = state.classicSeedHex;
-    state.encPublicKey = state.classicEncPublicKey;
-    state.encPrivateKey = state.classicEncPrivateKey;
-    try {
-      localStorage.setItem(_lsKey("classicSeed"), state.classicSeedHex);
-      localStorage.setItem(_lsKey("classicLoginType"), state.classicLoginType || "signed");
-    } catch {}
-    return { seedHex: state.classicSeedHex, pubKeyHex: ethers.hexlify(state.classicEncPublicKey) };
+    _lsSet("classicSeed", state.classicSeedHex);
+    _lsSet("classicLoginType", state.classicLoginType);
+    return { seedHex: state.classicSeedHex, pubKeyHex: ethers.hexlify(kp.publicKey) };
   }
 
-  function loadClassicSeedFromStorage() {
-    try {
-      const v = localStorage.getItem(_lsKey("classicSeed"));
-      if (v) {
-        const b = ethers.getBytes(v);
-        const t = localStorage.getItem(_lsKey("classicLoginType")) || "signed";
-        if (b.length === 32) _setClassicFromSeedBytes(b, t);
-      }
-    } catch {}
+  function _clearClassicInMemory() {
+    state.classicSeedHex = null;
+    state.classicLoginType = null;
+    state.classicEncPublicKey = null;
+    state.classicEncPrivateKey = null;
   }
 
+  function _loadClassicSeed() {
+    const v = _lsGet("classicSeed");
+    if (!v) return;
+    try {
+      const b = ethers.getBytes(v);
+      if (b.length === 32) _setClassicFromSeedBytes(b, _lsGet("classicLoginType") || "signed");
+    } catch (_) {}
+  }
+
+  // The signed message must stay byte-identical: it determines the derived key.
   async function deriveKeyFromSignature() {
-    // legacy name: derives the Classic X25519 identity
-    if (!state.signer || !state.address) throw new Error("Connect wallet first.");
-
+    await ensureWritable();
     const origin = (location && location.origin) ? location.origin : "unknown";
     const msg =
 `CIPNFT Classic Encryption Key Derivation v2
@@ -991,128 +978,114 @@ Contract: ${state.contractAddress}
 Security notes:
 - Do NOT sign this message on untrusted sites.
 - Back up the derived seed (EXPORT). Some wallets may produce different signatures each time.`;
-
     const sig = await state.signer.signMessage(msg);
-    const sigBytes = ethers.getBytes(sig);
-
-    // Seed = keccak256(signatureBytes). This is secret unless the signature is revealed.
-    const seedHex = ethers.keccak256(sigBytes);
-    const seed32 = ethers.getBytes(seedHex);
-
-    // Treat Classic as the active key-login mode.
+    const seed32 = ethers.getBytes(ethers.keccak256(ethers.getBytes(sig)));
     setPreferredEncMode("classic");
     return _setClassicFromSeedBytes(seed32, "signed");
   }
 
   function importSeed(seedHex) {
-    // legacy name: imports Classic seed
-    if (!seedHex) throw new Error("Missing seed");
-    const b = ethers.getBytes(seedHex);
+    let b;
+    try { b = ethers.getBytes(String(seedHex || "").trim()); } catch (_) { throw coded("BAD_SEED", "A Classic seed is 32 bytes (64 hex characters)."); }
     setPreferredEncMode("classic");
     return _setClassicFromSeedBytes(b, "imported");
   }
 
   function clearSeed() {
-    state.classicSeedHex = null;
-    state.classicLoginType = null;
-    state.classicEncPublicKey = null;
-    state.classicEncPrivateKey = null;
-    // legacy aliases
-    state.seedHex = null;
-    state.encPublicKey = null;
-    state.encPrivateKey = null;
-    try {
-      localStorage.removeItem(_lsKey("classicSeed"));
-      localStorage.removeItem(_lsKey("classicLoginType"));
-    } catch {}
+    _clearClassicInMemory();
+    _lsDel("classicSeed");
+    _lsDel("classicLoginType");
   }
 
   async function registerPubKey() {
-    // legacy name: registers Classic pubkey
-    if (!state.contract || !state.signer) throw new Error("Connect wallet first.");
-    if (!state.classicEncPublicKey) throw new Error("Derive/import your Classic key first.");
+    if (!state.classicEncPublicKey) throw coded("NO_LOCAL_KEY", "Create or import your Classic key first.");
     const pubHex = ethers.hexlify(state.classicEncPublicKey);
-    const tx = await state.contract.setEncryptionPublicKey(pubHex);
-    await tx.wait();
-    return tx.hash;
+    const r = await _tx("Register Classic key", c => c.setEncryptionPublicKey(pubHex));
+    await refreshOnchain();
+    return r;
   }
 
   async function getMyOnchainPubKey() {
+    if (!state.address) throw coded("NOT_CONNECTED", "Connect a wallet first.");
     const c = await getReadContract();
-    if (!state.address) throw new Error("Connect wallet first.");
     return await c.encryptionPubKey(state.address);
   }
 
   async function ensureClassicKey() {
     if (state.classicEncPublicKey && state.classicEncPrivateKey) return true;
-    loadClassicSeedFromStorage();
+    _loadClassicSeed();
     if (state.classicEncPublicKey && state.classicEncPrivateKey) return true;
-    throw new Error("Classic encryption key not set. Click DERIVE/IMPORT.");
+    throw coded("NO_LOCAL_KEY", "Your Classic key is not on this device. Create or import it under Keys.");
   }
 
-  // -------- PQC (ML-KEM-768) key management --------
+  // ---------------------------------------------------------------------------------------------
+  // Post-quantum (ML-KEM-768) key
+  // ---------------------------------------------------------------------------------------------
+  let _mlkem = null;
+  async function getMLKEM() {
+    if (_mlkem) return _mlkem;
+    try {
+      if (typeof globalThis.CryptoKey === "undefined") globalThis.CryptoKey = class CryptoKey {};
+      if (typeof globalThis.FinalizationRegistry === "undefined") {
+        globalThis.FinalizationRegistry = class FinalizationRegistry { constructor() {} register() {} unregister() {} };
+      }
+      const mod = await import(new URL("./vendor/mlkem.js", SCRIPT_URL).href);
+      _mlkem = mod.default;
+      return _mlkem;
+    } catch (e) {
+      throw coded("MLKEM_LOAD", "The post-quantum module could not be loaded. Open the site over http(s), not as a local file.");
+    }
+  }
+
   async function _setPqcFromSeedBytes(seedBytes, loginType) {
     const mlkem = await getMLKEM();
-    // Import private key seed and derive public key.
-    const sk = await mlkem.importKey(
-      "raw-seed",
-      seedBytes,
-      { name: "ML-KEM-768" },
-      false,
-      ["decapsulateBits"]
-    );
+    const sk = await mlkem.importKey("raw-seed", seedBytes, { name: "ML-KEM-768" }, false, ["decapsulateBits"]);
     const pk = await mlkem.getPublicKey(sk, ["encapsulateBits"]);
     const pkBytes = new Uint8Array(await mlkem.exportKey("raw-public", pk));
-
-    if (pkBytes.length !== PQC_PUBKEY_BYTES) throw new Error(`Unexpected PQ public key length: ${pkBytes.length}`);
-
+    if (pkBytes.length !== PQC_PUBKEY_BYTES) throw new Error(`Unexpected ML-KEM public key length: ${pkBytes.length}`);
     state.pqcSeedHex = ethers.hexlify(seedBytes);
-    state.pqcLoginType = loginType || state.pqcLoginType || "generated";
+    state.pqcLoginType = loginType || "generated";
     state.pqcPubKeyBytes = pkBytes;
-    try {
-      localStorage.setItem(_lsKey("pqcSeed"), state.pqcSeedHex);
-      localStorage.setItem(_lsKey("pqcLoginType"), state.pqcLoginType || "generated");
-    } catch {}
+    _lsSet("pqcSeed", state.pqcSeedHex);
+    _lsSet("pqcLoginType", state.pqcLoginType);
     return { seedHex: state.pqcSeedHex, pubKeyLen: pkBytes.length, pubKeyHash: ethers.keccak256(pkBytes) };
   }
 
-  function loadPqcSeedFromStorage() {
-    try {
-      const v = localStorage.getItem(_lsKey("pqcSeed"));
-      if (v) {
-        // defer actual import until needed (because it requires module)
-        state.pqcSeedHex = v;
-        state.pqcLoginType = localStorage.getItem(_lsKey("pqcLoginType")) || state.pqcLoginType;
-      }
-    } catch {}
+  function _clearPqcInMemory() {
+    state.pqcSeedHex = null;
+    state.pqcLoginType = null;
+    state.pqcPubKeyBytes = null;
+  }
+
+  function _loadPqcSeed() {
+    const v = _lsGet("pqcSeed");
+    if (!v) return;
+    state.pqcSeedHex = v;            // the public key is derived on first use (needs the module)
+    state.pqcLoginType = _lsGet("pqcLoginType") || "generated";
+    state.pqcPubKeyBytes = null;
   }
 
   async function ensurePqcKey() {
     if (state.pqcPubKeyBytes && state.pqcSeedHex) return true;
-    loadPqcSeedFromStorage();
-    if (state.pqcSeedHex && !state.pqcPubKeyBytes) {
-      const seed = ethers.getBytes(state.pqcSeedHex);
-      await _setPqcFromSeedBytes(seed, state.pqcLoginType || "generated");
+    if (!state.pqcSeedHex) _loadPqcSeed();
+    if (state.pqcSeedHex) {
+      await _setPqcFromSeedBytes(ethers.getBytes(state.pqcSeedHex), state.pqcLoginType || "generated");
       return true;
     }
-    if (state.pqcSeedHex && state.pqcPubKeyBytes) return true;
-    throw new Error("PQC key not set. Generate/derive/import your PQC seed first.");
+    throw coded("NO_LOCAL_KEY", "Your post-quantum key is not on this device. Create or import it under Keys.");
   }
 
   async function generatePqcKey() {
     const mlkem = await getMLKEM();
-    const { publicKey, privateKey } = await mlkem.generateKey(
-      { name: "ML-KEM-768" },
-      true,
-      ["encapsulateBits", "decapsulateBits"]
-    );
+    const { privateKey } = await mlkem.generateKey({ name: "ML-KEM-768" }, true, ["encapsulateBits", "decapsulateBits"]);
     const seedBytes = new Uint8Array(await mlkem.exportKey("raw-seed", privateKey));
     setPreferredEncMode("pqc");
     return await _setPqcFromSeedBytes(seedBytes, "generated");
   }
 
+  // The signed message must stay byte-identical: it determines the derived key.
   async function derivePqcKeyFromSignature() {
-    if (!state.signer || !state.address) throw new Error("Connect wallet first.");
+    await ensureWritable();
     const origin = (location && location.origin) ? location.origin : "unknown";
     const msg =
 `CIPNFT PQC Encryption Key Seed v1 (ML-KEM-768)
@@ -1127,792 +1100,651 @@ Contract: ${state.contractAddress}
 Security notes:
 - Do NOT sign this message on untrusted sites.
 - Back up the derived seed (EXPORT). Some wallets may produce different signatures each time.`;
-
     const sig = await state.signer.signMessage(msg);
-    const sigBytes = ethers.getBytes(sig);
-
-    // Derive 64 bytes from signature bytes (BLAKE2b via libsodium generichash).
-    const seed = sodium.crypto_generichash(64, sigBytes);
+    const seed = sodium.crypto_generichash(64, ethers.getBytes(sig));
     setPreferredEncMode("pqc");
     return await _setPqcFromSeedBytes(seed, "signed");
   }
 
   async function importPqcSeed(seedHex) {
-    if (!seedHex) throw new Error("Missing PQC seed");
-    const b = ethers.getBytes(seedHex);
+    let b;
+    try { b = ethers.getBytes(String(seedHex || "").trim()); } catch (_) { throw coded("BAD_SEED", "Paste the post-quantum seed as hex (0x…)."); }
     setPreferredEncMode("pqc");
     return await _setPqcFromSeedBytes(b, "imported");
   }
 
   function clearPqcSeed() {
-    state.pqcSeedHex = null;
-    state.pqcLoginType = null;
-    state.pqcPubKeyBytes = null;
-    try {
-      localStorage.removeItem(_lsKey("pqcSeed"));
-      localStorage.removeItem(_lsKey("pqcLoginType"));
-    } catch {}
+    _clearPqcInMemory();
+    _lsDel("pqcSeed");
+    _lsDel("pqcLoginType");
   }
 
   async function registerPqcPubKey() {
-    if (!state.contract || !state.signer) throw new Error("Connect wallet first.");
     await ensurePqcKey();
-    const tx = await state.contract.setPqcPublicKey(state.pqcPubKeyBytes);
-    await tx.wait();
-    return tx.hash;
+    const r = await _tx("Register post-quantum key", c => c.setPqcPublicKey(state.pqcPubKeyBytes));
+    await refreshOnchain();
+    return r;
   }
 
   async function getMyOnchainPqcPubKey() {
+    if (!state.address) throw coded("NOT_CONNECTED", "Connect a wallet first.");
     const c = await getReadContract();
-    if (!state.address) throw new Error("Connect wallet first.");
-    const b = await c.pqcPubKey(state.address);
-    const bytes = ethers.getBytes(b);
-    return bytes;
+    return ethers.getBytes(await c.pqcPubKey(state.address));
   }
 
   async function getOnchainPqcPubKey(addr) {
     const c = await getReadContract();
-    const b = await c.pqcPubKey(addr);
-    return ethers.getBytes(b);
+    return ethers.getBytes(await c.pqcPubKey(addr));
   }
 
-  // -------- View key --------
+  // Readiness of the connected account's keys, for the UI.
+  async function keyStatus() {
+    const classicLocal = state.classicEncPublicKey ? ethers.hexlify(state.classicEncPublicKey).toLowerCase() : null;
+    let pqcLocalHash = null;
+    if (state.pqcSeedHex) {
+      try { await ensurePqcKey(); pqcLocalHash = ethers.keccak256(state.pqcPubKeyBytes); } catch (_) {}
+    }
+    const classic = {
+      local: !!classicLocal,
+      localPubKey: classicLocal,
+      registered: !!state.classicOnchainPubKey,
+      onchainPubKey: state.classicOnchainPubKey,
+      matches: !!(classicLocal && state.classicOnchainPubKey && classicLocal === state.classicOnchainPubKey),
+      loginType: state.classicLoginType
+    };
+    const pqc = {
+      local: !!state.pqcSeedHex,
+      localPubKeyHash: pqcLocalHash,
+      registered: !!state.pqcOnchainPubKeyHash,
+      onchainPubKeyHash: state.pqcOnchainPubKeyHash,
+      matches: !!(pqcLocalHash && state.pqcOnchainPubKeyHash && pqcLocalHash.toLowerCase() === state.pqcOnchainPubKeyHash.toLowerCase()),
+      loginType: state.pqcLoginType
+    };
+    classic.ready = classic.matches;
+    pqc.ready = pqc.matches;
+    return { classic, pqc };
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // View keys
+  // ---------------------------------------------------------------------------------------------
   function randomViewKeyText() {
-    // Strong view key: 32 random bytes encoded as base64url (copy/paste friendly)
     const b = sodium.randombytes_buf(32);
-    // base64url
-    let s = btoa(String.fromCharCode(...b));
-    s = s.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
-    return s;
+    return btoa(String.fromCharCode(...b)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
   }
 
   function viewKeyToSymmetricKey(viewKeyText) {
-    // Derive a 32-byte symmetric key from the viewKey text using BLAKE2b (libsodium generichash).
-    const m = textEncoder.encode(String(viewKeyText));
-    const k = sodium.crypto_generichash(32, m);
-    return k;
+    return sodium.crypto_generichash(32, textEncoder.encode(String(viewKeyText)));
   }
 
-  // -------- Encryption / decryption --------
+  // Same storage key as earlier clients, so view keys saved by them are found.
+  function _viewKeyStorageKey(tokenId) {
+    return `CIPNFT_VIEWKEY_${contractChainId()}_${state.contractAddress}_${tokenId}`;
+  }
+
+  function saveViewKey(tokenId, viewKeyText) {
+    try { localStorage.setItem(_viewKeyStorageKey(tokenId), String(viewKeyText)); } catch (_) {}
+  }
+
+  function loadViewKey(tokenId) {
+    try { return localStorage.getItem(_viewKeyStorageKey(tokenId)); } catch (_) { return null; }
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Encryption (formats unchanged since v1.0)
+  // ---------------------------------------------------------------------------------------------
+  function deriveAAD() {
+    // Binds ciphertext to (chainId, contract), so it cannot be replayed under another contract.
+    const chain = contractChainId();
+    if (!chain || !state.contractAddress) return new Uint8Array([]);
+    return ethers.getBytes(ethers.solidityPacked(["uint256", "address"], [chain, state.contractAddress]));
+  }
+
   function _encryptMetaCipher(plaintextBytes, dekBytes) {
-    const aad = deriveAAD();
     const nonce = sodium.randombytes_buf(NONCE_BYTES);
-    const cipher = sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(plaintextBytes, aad, null, nonce, dekBytes);
-    const metaCipher = new Uint8Array(nonce.length + cipher.length);
-    metaCipher.set(nonce, 0);
-    metaCipher.set(cipher, nonce.length);
-    return metaCipher;
+    const cipher = sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(plaintextBytes, deriveAAD(), null, nonce, dekBytes);
+    const out = new Uint8Array(nonce.length + cipher.length);
+    out.set(nonce, 0);
+    out.set(cipher, nonce.length);
+    return out;
   }
 
   function _wrapViewKey(dekBytes, viewKeyText) {
-    const vkKey = viewKeyToSymmetricKey(viewKeyText);
-    const vnonce = sodium.randombytes_buf(NONCE_BYTES);
-    const vc = sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(dekBytes, null, null, vnonce, vkKey);
-    const viewWrap = new Uint8Array(vnonce.length + vc.length);
-    viewWrap.set(vnonce, 0);
-    viewWrap.set(vc, vnonce.length);
-    return viewWrap;
-  }
-
-  function _wrapDekClassic(dekBytes, ownerPubKeyBytes32) {
-    if (!ownerPubKeyBytes32 || ownerPubKeyBytes32.length !== 32) throw new Error("Invalid Classic owner pubkey");
-    return sodium.crypto_box_seal(dekBytes, ownerPubKeyBytes32);
-  }
-
-  async function _wrapDekPqc(dekBytes, ownerPqcPubKeyBytes) {
-    if (!ownerPqcPubKeyBytes || ownerPqcPubKeyBytes.length !== PQC_PUBKEY_BYTES) {
-      throw new Error(`Invalid PQC owner pubkey (need ${PQC_PUBKEY_BYTES} bytes)`);
-    }
-    const mlkem = await getMLKEM();
-    const pk = await mlkem.importKey("raw-public", ownerPqcPubKeyBytes, { name: "ML-KEM-768" }, true, ["encapsulateBits"]);
-    const { ciphertext, sharedKey } = await mlkem.encapsulateBits({ name: "ML-KEM-768" }, pk);
-
-    const ctBytes = new Uint8Array(ciphertext);
-    const shared = new Uint8Array(sharedKey);
-    if (ctBytes.length !== PQC_KEM_CT_BYTES) throw new Error(`Unexpected KEM ciphertext length: ${ctBytes.length}`);
-    if (shared.length !== 32) throw new Error(`Unexpected KEM shared key length: ${shared.length}`);
-
-    const aad = deriveAAD();
+    const k = viewKeyToSymmetricKey(viewKeyText);
     const nonce = sodium.randombytes_buf(NONCE_BYTES);
-    const wrapped = sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(dekBytes, aad, null, nonce, shared);
-    // envelope = kemCt(1088) || nonce(24) || wrappedDek(48)
-    const env = new Uint8Array(ctBytes.length + nonce.length + wrapped.length);
-    env.set(ctBytes, 0);
-    env.set(nonce, ctBytes.length);
-    env.set(wrapped, ctBytes.length + nonce.length);
+    const c = sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(dekBytes, null, null, nonce, k);
+    const out = new Uint8Array(nonce.length + c.length);
+    out.set(nonce, 0);
+    out.set(c, nonce.length);
+    return out;
+  }
+
+  function _wrapDekClassic(dekBytes, pubKey32) {
+    if (!pubKey32 || pubKey32.length !== 32) throw new Error("Invalid Classic public key.");
+    return sodium.crypto_box_seal(dekBytes, pubKey32);
+  }
+
+  async function _wrapDekPqc(dekBytes, pqcPubKey) {
+    if (!pqcPubKey || pqcPubKey.length !== PQC_PUBKEY_BYTES) throw new Error(`Invalid ML-KEM public key (need ${PQC_PUBKEY_BYTES} bytes).`);
+    const mlkem = await getMLKEM();
+    const pk = await mlkem.importKey("raw-public", pqcPubKey, { name: "ML-KEM-768" }, true, ["encapsulateBits"]);
+    const { ciphertext, sharedKey } = await mlkem.encapsulateBits({ name: "ML-KEM-768" }, pk);
+    const ct = new Uint8Array(ciphertext);
+    const shared = new Uint8Array(sharedKey);
+    if (ct.length !== PQC_KEM_CT_BYTES) throw new Error(`Unexpected KEM ciphertext length: ${ct.length}`);
+    if (shared.length !== 32) throw new Error(`Unexpected KEM shared key length: ${shared.length}`);
+    const nonce = sodium.randombytes_buf(NONCE_BYTES);
+    const wrapped = sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(dekBytes, deriveAAD(), null, nonce, shared);
+    const env = new Uint8Array(ct.length + nonce.length + wrapped.length);   // kemCt || nonce || wrapped DEK
+    env.set(ct, 0);
+    env.set(nonce, ct.length);
+    env.set(wrapped, ct.length + nonce.length);
     return env;
   }
 
   async function encryptMetadata(plaintextUtf8, ownerKeyBytes, opts) {
-    const plaintext = textEncoder.encode(String(plaintextUtf8 ?? ""));
-    if (plaintext.length > MAX_PLAINTEXT) throw new Error(`Plaintext too large: ${plaintext.length} bytes (max ${MAX_PLAINTEXT})`);
-
+    const plaintext = textEncoder.encode(String(plaintextUtf8 == null ? "" : plaintextUtf8));
+    if (plaintext.length > MAX_PLAINTEXT) throw coded("TOO_LARGE", `Content is ${plaintext.length} bytes; the limit is ${MAX_PLAINTEXT}.`);
     const encMode = (opts && typeof opts.encMode === "number") ? opts.encMode : ENC_MODE_CLASSIC;
-
     const dek = sodium.randombytes_buf(32);
     const metaCipher = _encryptMetaCipher(plaintext, dek);
-
     let ownerEncDEK;
     if (encMode === ENC_MODE_CLASSIC) {
       ownerEncDEK = _wrapDekClassic(dek, ownerKeyBytes);
-      if (ownerEncDEK.length !== OWNER_ENVELOPE_BYTES_CLASSIC) throw new Error("Classic envelope length mismatch");
+      if (ownerEncDEK.length !== OWNER_ENVELOPE_BYTES_CLASSIC) throw new Error("Classic envelope length mismatch.");
     } else if (encMode === ENC_MODE_PQC) {
       ownerEncDEK = await _wrapDekPqc(dek, ownerKeyBytes);
-      if (ownerEncDEK.length !== PQC_OWNER_ENVELOPE_BYTES) throw new Error("PQC envelope length mismatch");
+      if (ownerEncDEK.length !== PQC_OWNER_ENVELOPE_BYTES) throw new Error("Post-quantum envelope length mismatch.");
     } else {
-      throw new Error("Unknown encMode");
+      throw new Error("Unknown encryption mode.");
     }
-
-    const dekHash = ethers.keccak256(dek);
-
-    // optional viewWrap
     let viewWrap = new Uint8Array([]);
     if (opts && opts.enableViewKey) {
-      const vkText = opts.viewKeyText;
-      if (!vkText || vkText.length < 16) throw new Error("View key missing");
-      viewWrap = _wrapViewKey(dek, vkText);
-      if (viewWrap.length !== VIEW_WRAP_BYTES) throw new Error("viewWrap length mismatch");
+      if (!opts.viewKeyText || String(opts.viewKeyText).length < 16) throw coded("BAD_VIEW_KEY", "The view key must be at least 16 characters.");
+      viewWrap = _wrapViewKey(dek, opts.viewKeyText);
     }
-
-    return {
-      plaintextBytes: plaintext.length,
-      dek,
-      dekHash,
-      metaCipher,
-      ownerEncDEK,
-      viewWrap,
-      encMode
-    };
+    return { plaintextBytes: plaintext.length, dek, dekHash: ethers.keccak256(dek), metaCipher, ownerEncDEK, viewWrap, encMode };
   }
 
   function decryptMetaCipher(metaCipherBytes, dekBytes) {
-    if (!metaCipherBytes || metaCipherBytes.length < NONCE_BYTES + AEAD_TAG_BYTES) throw new Error("Invalid metaCipher");
+    if (!metaCipherBytes || metaCipherBytes.length < NONCE_BYTES + AEAD_TAG_BYTES) throw coded("NO_DATA", "This capsule has no encrypted data (it may have been erased).");
     const nonce = metaCipherBytes.slice(0, NONCE_BYTES);
     const cipher = metaCipherBytes.slice(NONCE_BYTES);
-    const aad = deriveAAD();
-    const pt = sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(null, cipher, aad, nonce, dekBytes);
+    const pt = sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(null, cipher, deriveAAD(), nonce, dekBytes);
     return textDecoder.decode(pt);
   }
 
-  async function _unwrapDekClassic(ownerEncDEKBytes) {
-    if (!ownerEncDEKBytes || ownerEncDEKBytes.length !== OWNER_ENVELOPE_BYTES_CLASSIC) throw new Error("Invalid Classic ownerEncDEK");
+  async function _unwrapDekClassic(env) {
+    if (!env || env.length !== OWNER_ENVELOPE_BYTES_CLASSIC) throw coded("BAD_ENVELOPE", "This envelope is not a Classic envelope.");
     await ensureClassicKey();
-    const dek = sodium.crypto_box_seal_open(ownerEncDEKBytes, state.classicEncPublicKey, state.classicEncPrivateKey);
-    state.lastDEK = dek;
-    return dek;
+    return sodium.crypto_box_seal_open(env, state.classicEncPublicKey, state.classicEncPrivateKey);
   }
 
-  async function _unwrapDekPqc(ownerEncDEKBytes) {
-    if (!ownerEncDEKBytes || ownerEncDEKBytes.length !== PQC_OWNER_ENVELOPE_BYTES) throw new Error("Invalid PQC ownerEncDEK");
+  async function _unwrapDekPqc(env) {
+    if (!env || env.length !== PQC_OWNER_ENVELOPE_BYTES) throw coded("BAD_ENVELOPE", "This envelope is not a post-quantum envelope.");
     await ensurePqcKey();
-
-    const kemCt = ownerEncDEKBytes.slice(0, PQC_KEM_CT_BYTES);
-    const nonce = ownerEncDEKBytes.slice(PQC_KEM_CT_BYTES, PQC_KEM_CT_BYTES + NONCE_BYTES);
-    const wrapped = ownerEncDEKBytes.slice(PQC_KEM_CT_BYTES + NONCE_BYTES);
-
+    const kemCt = env.slice(0, PQC_KEM_CT_BYTES);
+    const nonce = env.slice(PQC_KEM_CT_BYTES, PQC_KEM_CT_BYTES + NONCE_BYTES);
+    const wrapped = env.slice(PQC_KEM_CT_BYTES + NONCE_BYTES);
     const mlkem = await getMLKEM();
-    const skSeed = ethers.getBytes(state.pqcSeedHex);
-    const sk = await mlkem.importKey("raw-seed", skSeed, { name: "ML-KEM-768" }, false, ["decapsulateBits"]);
-    const sharedKey = await mlkem.decapsulateBits({ name: "ML-KEM-768" }, sk, kemCt);
-    const shared = new Uint8Array(sharedKey);
-    if (shared.length !== 32) throw new Error("Unexpected KEM shared key length");
-
-    const aad = deriveAAD();
-    const dek = sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(null, wrapped, aad, nonce, shared);
-    state.lastDEK = dek;
-    return dek;
+    const sk = await mlkem.importKey("raw-seed", ethers.getBytes(state.pqcSeedHex), { name: "ML-KEM-768" }, false, ["decapsulateBits"]);
+    const shared = new Uint8Array(await mlkem.decapsulateBits({ name: "ML-KEM-768" }, sk, kemCt));
+    if (shared.length !== 32) throw new Error("Unexpected KEM shared key length.");
+    return sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(null, wrapped, deriveAAD(), nonce, shared);
   }
 
-  async function decryptDEKAsOwner(ownerEncDEKBytes, encMode) {
-    const mode = (typeof encMode === "number") ? encMode : (
-      ownerEncDEKBytes && ownerEncDEKBytes.length === PQC_OWNER_ENVELOPE_BYTES ? ENC_MODE_PQC : ENC_MODE_CLASSIC
-    );
-
-    if (mode === ENC_MODE_CLASSIC) return await _unwrapDekClassic(ownerEncDEKBytes);
-    if (mode === ENC_MODE_PQC) return await _unwrapDekPqc(ownerEncDEKBytes);
-    throw new Error("Unknown encMode");
+  async function decryptDEKAsOwner(env, encMode) {
+    const mode = (typeof encMode === "number") ? encMode : (env && env.length === PQC_OWNER_ENVELOPE_BYTES ? ENC_MODE_PQC : ENC_MODE_CLASSIC);
+    if (mode === ENC_MODE_CLASSIC) return await _unwrapDekClassic(env);
+    if (mode === ENC_MODE_PQC) return await _unwrapDekPqc(env);
+    throw new Error("Unknown encryption mode.");
   }
 
   function decryptDEKWithViewKey(viewWrapBytes, viewKeyText) {
-    if (!viewWrapBytes || viewWrapBytes.length !== VIEW_WRAP_BYTES) throw new Error("No viewWrap enabled on token");
-    const vkKey = viewKeyToSymmetricKey(viewKeyText);
-    const nonce = viewWrapBytes.slice(0, NONCE_BYTES);
-    const cipher = viewWrapBytes.slice(NONCE_BYTES);
-    const dek = sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(null, cipher, null, nonce, vkKey);
-    return dek;
+    if (!viewWrapBytes || viewWrapBytes.length !== VIEW_WRAP_BYTES) throw coded("NO_VIEW_KEY", "This capsule has no view key.");
+    const k = viewKeyToSymmetricKey(viewKeyText);
+    return sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(null, viewWrapBytes.slice(NONCE_BYTES), null, viewWrapBytes.slice(0, NONCE_BYTES), k);
   }
 
   function verifyDekHash(dekBytes, dekHashHex) {
-    const h = ethers.keccak256(dekBytes);
-    if (h.toLowerCase() !== String(dekHashHex).toLowerCase()) {
-      throw new Error("DEK hash mismatch (wrong key / wrong envelope)");
+    if (ethers.keccak256(dekBytes).toLowerCase() !== String(dekHashHex).toLowerCase()) {
+      throw coded("HASH_MISMATCH", "The key does not match this capsule's commitment.");
     }
     return true;
   }
 
-  // -------- High-level flows --------
-  async function mintEncrypted({ title, plaintextUtf8, enableViewKey, viewKeyText, encMode }) {
-    if (!state.contract || !state.signer) throw new Error("Connect wallet first.");
-    await refreshOnchain();
-
-    const mode = (typeof encMode === "number") ? encMode : ENC_MODE_CLASSIC;
-
-    if (!state.tosAcceptedCurrent) {
-      throw new Error(`You must accept the current Terms (v${state.tosVersionCurrent}).`);
-    }
-
-    const t = (title ?? "").toString().trim();
-    validateTitleBasic(t);
-
-    let ownerKeyBytes;
-    if (mode === ENC_MODE_CLASSIC) {
-      await ensureClassicKey();
-      const onchainPub = await getMyOnchainPubKey();
-      if (!onchainPub || onchainPub === ethers.ZeroHash) throw new Error("No on-chain Classic pubkey registered.");
-      const localPubHex = ethers.hexlify(state.classicEncPublicKey).toLowerCase();
-      if (String(onchainPub).toLowerCase() !== localPubHex) {
-        throw new Error("Your local Classic pubkey does not match the on-chain pubkey for this address. Import the correct seed or re-register the pubkey.");
-      }
-      ownerKeyBytes = state.classicEncPublicKey;
-    } else if (mode === ENC_MODE_PQC) {
-      await ensurePqcKey();
-      const onchainPk = await getMyOnchainPqcPubKey();
-      if (!onchainPk || onchainPk.length !== PQC_PUBKEY_BYTES) throw new Error("No on-chain PQC pubkey registered.");
-      const localHash = ethers.keccak256(state.pqcPubKeyBytes);
-      const onchainHash = ethers.keccak256(onchainPk);
-      if (localHash.toLowerCase() !== onchainHash.toLowerCase()) {
-        throw new Error("Your local PQC public key does not match the on-chain PQC public key. Import the correct PQC seed or re-register.");
-      }
-      ownerKeyBytes = state.pqcPubKeyBytes;
-    } else {
-      throw new Error("Unknown encMode");
-    }
-
-    const enc = await encryptMetadata(plaintextUtf8, ownerKeyBytes, { enableViewKey, viewKeyText, encMode: mode });
-
-    const requiredFee = await state.contract.mintFeeFor(enc.plaintextBytes);
-    const req = BigInt(requiredFee.toString());
-
-    const tx = await state.contract.mint(
-      t,
-      enc.metaCipher,
-      enc.ownerEncDEK,
-      enc.dekHash,
-      enc.viewWrap,
-      mode,
-      { value: req }
-    );
-    const rcpt = await tx.wait();
-
-    // Extract tokenId from Minted event
-    let tokenId = null;
-    for (const log of rcpt.logs || []) {
-      try {
-        const parsed = state.contract.interface.parseLog(log);
-        if (parsed && parsed.name === "Minted") {
-          tokenId = Number(parsed.args.tokenId);
-          break;
-        }
-      } catch (_) {
-        // ignore non-contract logs
-      }
-    }
-
-    return { tokenId, txHash: tx.hash, receipt: rcpt, plaintextBytes: enc.plaintextBytes, feeWei: req };
+  // ---------------------------------------------------------------------------------------------
+  // Capsules: reads
+  // ---------------------------------------------------------------------------------------------
+  async function getMintFee(plaintextBytes) {
+    const c = await getReadContract();
+    return BigInt(await c.mintFeeFor(plaintextBytes));
   }
 
-    async function getTokenBundle(tokenId) {
-    const c = await getReadContract();
-
-    const [metaCipher, ownerEncDEK, viewWrap, dekHash] = await c.getTokenData(tokenId);
-    const encMode = Number(await c.encryptionMode(tokenId));
-    const owner = await c.ownerOf(tokenId);
-    const title = await c.titleOf(tokenId);
-    const listing = await c.listings(tokenId);
-    const tosVersion = Number(await c.tosVersionOf(tokenId));
-    const erase = await c.getEraseState(tokenId);
-
-    const open = !!listing[0];
-    const priceWei = BigInt(listing[1].toString());
-
+  function _card(res) {
     return {
-      tokenId: Number(tokenId),
-      title,
-      encMode,
-
-      owner,
-      open,
-      listed: open, // alias
-
-      priceWei,
-      tosVersion,
-
-      eraseActive: Boolean(erase[0]),
-
-      eraseField: Number(erase[1]),
-      eraseNextWord: Number(erase[2]),
-
-      metaCipherHex: metaCipher,
-      ownerEncDEKHex: ownerEncDEK,
-      viewWrapHex: viewWrap,
-      dekHash,
-
-      metaCipherBytes: ethers.getBytes(metaCipher),
-      ownerEncDEKBytes: ethers.getBytes(ownerEncDEK),
-      viewWrapBytes: ethers.getBytes(viewWrap)
+      title: String(res.title !== undefined ? res.title : res[0]),
+      encMode: Number(res.encMode !== undefined ? res.encMode : res[1]),
+      open: Boolean(res.open !== undefined ? res.open : res[2]),
+      priceWei: BigInt(res.priceWei !== undefined ? res.priceWei : res[3]),
+      cipherLen: Number(res.cipherLen !== undefined ? res.cipherLen : res[4]),
+      dekHash: String(res.dekHash !== undefined ? res.dekHash : res[5]),
+      cipherPreviewHex: String(res.cipherPreview !== undefined ? res.cipherPreview : res[6]),
+      tosVersion: Number(res.tosVersion !== undefined ? res.tosVersion : res[7])
     };
   }
-
-  async function deliverOffer({ tokenId, buyerAddr, keepViewWrap, newViewKeyText }) {
-    if (!state.contract || !state.signer) throw new Error("Connect wallet first.");
-
-    const bundle = await getTokenBundle(tokenId);
-    const dek = await decryptDEKAsOwner(bundle.ownerEncDEKBytes, bundle.encMode);
-    verifyDekHash(dek, bundle.dekHash);
-
-    const offer = await getOffer(tokenId, buyerAddr);
-    if (!offer || offer.expiry === 0) throw new Error("No active offer for this buyer/token.");
-    if (offer.expiry !== 0 && offer.expiry < nowSec()) throw new Error("Offer is expired.");
-    if (offer.buyerKeyRef === ethers.ZeroHash) throw new Error("Offer has no buyer key snapshot.");
-
-    let newOwnerEncDEK;
-    if (bundle.encMode === ENC_MODE_CLASSIC) {
-      const buyerPubBytes = ethers.getBytes(offer.buyerKeyRef);
-      newOwnerEncDEK = sodium.crypto_box_seal(dek, buyerPubBytes);
-    } else {
-      const buyerPk = await getOnchainPqcPubKey(buyerAddr);
-      if (!buyerPk || buyerPk.length !== PQC_PUBKEY_BYTES) throw new Error("Buyer has no PQC pubkey registered.");
-      const h = ethers.keccak256(buyerPk);
-      if (h.toLowerCase() !== String(offer.buyerKeyRef).toLowerCase()) throw new Error("Buyer PQC key changed since offer. Ask buyer to re-offer.");
-      newOwnerEncDEK = await _wrapDekPqc(dek, buyerPk);
-    }
-
-    // viewWrap choice
-    let newViewWrapBytes = new Uint8Array([]);
-    if (keepViewWrap) {
-      newViewWrapBytes = bundle.viewWrapBytes;
-    } else if (newViewKeyText) {
-      newViewWrapBytes = _wrapViewKey(dek, newViewKeyText);
-    }
-
-    const tx = await state.contract.deliverOffer(
-      tokenId,
-      buyerAddr,
-      newOwnerEncDEK,
-      newViewWrapBytes
-    );
-    await tx.wait();
-    return tx.hash;
-  }
-
-  async function verifyDeliveryForBuyer(tokenId, buyerAddr) {
-    const bundle = await getTokenBundle(tokenId);
-    const del = await getDelivery(tokenId, buyerAddr);
-    if (!del.deliveredAt) return { ok: false, reason: "NOT_DELIVERED" };
-
-    let dek;
-    try {
-      dek = await decryptDEKAsOwner(del.ownerEncDEKBytes, bundle.encMode);
-    } catch (_) {
-      return { ok: false, reason: "DECRYPT_FAILED" };
-    }
-
-    try {
-      verifyDekHash(dek, bundle.dekHash);
-    } catch (_) {
-      return { ok: false, reason: "HASH_MISMATCH" };
-    }
-
-    // Require that the ciphertext decrypts successfully before allowing finalize.
-    // This prevents "valid DEK hash but unusable payload" edge cases.
-    try {
-      decryptMetaCipher(bundle.metaCipherBytes, dek);
-    } catch (_) {
-      return { ok: false, reason: "META_DECRYPT_FAILED" };
-    }
-
-    return { ok: true };
-  }
-
-  async function finalizeOffer(tokenId) {
-    if (!state.contract || !state.signer) throw new Error("Connect wallet first.");
-    const chk = await verifyDeliveryForBuyer(tokenId, state.address);
-    if (!chk.ok) throw new Error(`Delivery verification failed: ${chk.reason}`);
-    const tx = await state.contract.finalizeOffer(tokenId);
-    await tx.wait();
-    return tx.hash;
-  }
-
-  // -------- Contract helpers (unchanged) --------
-  async function setListing(tokenId, open, priceWei) {
-    if (!state.contract || !state.signer) throw new Error("Connect wallet first.");
-    const tx = await state.contract.setListing(tokenId, open, priceWei);
-    await tx.wait();
-    return tx.hash;
-  }
-
-  async function getListed(cursor, size) {
-    const c = await getReadContract();
-    const nBig = await c.listedCount();
-    const n = BigInt(nBig.toString());
-    const cur = BigInt(cursor);
-    const sz = BigInt(size);
-    if (cur >= n) {
-      return { tokenIds: [], prices: [], pricesWei: [], newCursor: Number(cur) };
-    }
-    let end = cur + sz;
-    if (end > n) end = n;
-    const outLen = Number(end - cur);
-    const idxs = Array.from({ length: outLen }, (_, i) => cur + BigInt(i));
-
-    // Fetch tokenIds from the on-chain listed index
-    const idsRaw = await Promise.all(idxs.map((ix) => c.listedTokenAt(ix)));
-    const tokenIds = idsRaw.map((x) => Number(x.toString()));
-
-    // Fetch prices (listing struct is public)
-    const pricesOut = await Promise.all(idsRaw.map(async (tid) => {
-      const r = await c.listings(tid);
-      const price = (r.priceWei !== undefined) ? r.priceWei : r[1];
-      return BigInt(price.toString());
-    }));
-
-    return {
-      tokenIds,
-      prices: pricesOut,
-      pricesWei: pricesOut,
-      newCursor: Number(end)
-    };
-  }
-
-  // Latest-first listing pagination.
-  // pageIndex = 0 means "newest" (last listed) page.
-  // Returns tokenIds ordered newest → oldest.
-  async function getListedLatest(pageIndex, pageSize) {
-    const c = await getReadContract();
-    const nBig = await c.listedCount();
-    const total = Number(nBig.toString());
-    const sz = Math.max(1, Math.min(50, Number(pageSize || 6)));
-    if (total === 0) {
-      return { tokenIds: [], prices: [], pricesWei: [], total: 0, pageIndex: 0, totalPages: 0 };
-    }
-    const totalPages = Math.max(1, Math.ceil(total / sz));
-    const p = Math.max(0, Math.min(totalPages - 1, Number(pageIndex || 0)));
-
-    const endExclusive = total - (p * sz);              // exclusive
-    const start = Math.max(0, endExclusive - sz);       // inclusive
-
-    const idxs = [];
-    for (let i = endExclusive - 1; i >= start; i--) idxs.push(BigInt(i));
-
-    const idsRaw = await Promise.all(idxs.map(ix => c.listedTokenAt(ix)));
-    const tokenIds = idsRaw.map(x => Number(x.toString()));
-    const pricesOut = await Promise.all(idsRaw.map(async (tid) => {
-      const r = await c.listings(tid);
-      const price = (r.priceWei !== undefined) ? r.priceWei : r[1];
-      return BigInt(price.toString());
-    }));
-
-    return {
-      tokenIds,
-      prices: pricesOut,
-      pricesWei: pricesOut,
-      total,
-      pageIndex: p,
-      totalPages
-    };
-  }
-
-
 
   async function getTokenCard(tokenId) {
     const c = await getReadContract();
-    const res = await c.getTokenCard(tokenId);
-    const title = (res.title !== undefined) ? res.title : res[0];
-    const encMode = Number((res.encMode !== undefined) ? res.encMode : res[1]);
-    const open = Boolean((res.open !== undefined) ? res.open : res[2]);
-    const priceWei = BigInt(((res.priceWei !== undefined) ? res.priceWei : res[3]).toString());
-    const cipherLen = Number(((res.cipherLen !== undefined) ? res.cipherLen : res[4]).toString());
-    const dekHash = (res.dekHash !== undefined) ? res.dekHash : res[5];
-    const cipherPreviewHex = (res.cipherPreview !== undefined) ? res.cipherPreview : res[6];
-    const tosVersion = Number(((res.tosVersion !== undefined) ? res.tosVersion : res[7]).toString());
+    return Object.assign({ tokenId: Number(tokenId) }, _card(await c.getTokenCard(tokenId)));
+  }
 
+  // Card + owner + erase state. Returns null if the capsule does not exist (or was burned).
+  async function getCapsule(tokenId) {
+    const c = await getReadContract();
+    let card, owner;
+    try {
+      [card, owner] = await Promise.all([c.getTokenCard(tokenId), c.ownerOf(tokenId)]);
+    } catch (e) {
+      if (revertName(e) === "NOT_MINTED()" || (e && e.code === "CALL_EXCEPTION")) return null;
+      throw e;
+    }
+    const erase = await c.getEraseState(tokenId).catch(() => [false, 0, 0]);
+    const out = Object.assign({ tokenId: Number(tokenId), owner: String(owner) }, _card(card));
+    out.eraseActive = Boolean(erase[0]);
+    out.erased = !out.eraseActive && out.cipherLen === 0;
+    return out;
+  }
+
+  // Full token data, every read pinned to one block when blockTag is given.
+  async function getTokenBundle(tokenId, blockTag) {
+    const c = await getReadContract();
+    const ov = _ov(blockTag);
+    const [data, encMode, owner, title, listing, tosVersion, erase] = await Promise.all([
+      c.getTokenData(tokenId, ov), c.encryptionMode(tokenId, ov), c.ownerOf(tokenId, ov), c.titleOf(tokenId, ov),
+      c.listings(tokenId, ov), c.tosVersionOf(tokenId, ov), c.getEraseState(tokenId, ov)
+    ]);
+    const [metaCipher, ownerEncDEK, viewWrap, dekHash] = data;
     return {
-      tokenId: Number(tokenId),
-      title,
-      encMode,
-      open,
-      priceWei,
-      cipherLen,
-      dekHash,
-      cipherPreviewHex,
-      tosVersion
+      tokenId: Number(tokenId), title: String(title), encMode: Number(encMode), owner: String(owner),
+      open: !!listing[0], priceWei: BigInt(listing[1]), tosVersion: Number(tosVersion),
+      eraseActive: Boolean(erase[0]),
+      metaCipherHex: metaCipher, ownerEncDEKHex: ownerEncDEK, viewWrapHex: viewWrap, dekHash,
+      metaCipherBytes: ethers.getBytes(metaCipher), ownerEncDEKBytes: ethers.getBytes(ownerEncDEK), viewWrapBytes: ethers.getBytes(viewWrap)
     };
+  }
+
+  // Listed capsules, newest listing index first.
+  async function getListedLatest(pageIndex, pageSize) {
+    const c = await getReadContract();
+    const total = Number(await c.listedCount());
+    const size = Math.max(1, Math.min(48, Number(pageSize || 12)));
+    if (total === 0) return { items: [], total: 0, pageIndex: 0, totalPages: 0 };
+    const totalPages = Math.ceil(total / size);
+    const p = Math.max(0, Math.min(totalPages - 1, Number(pageIndex || 0)));
+    const end = total - p * size;
+    const start = Math.max(0, end - size);
+    const idxs = [];
+    for (let i = end - 1; i >= start; i--) idxs.push(i);
+    const ids = await Promise.all(idxs.map(i => c.listedTokenAt(i)));
+    const items = (await Promise.all(ids.map(id => getCapsule(Number(id))))).filter(Boolean);
+    return { items, total, pageIndex: p, totalPages };
+  }
+
+  async function getOwnedTokenIds(addr) {
+    const c = await getReadContract();
+    const owner = addr || state.address;
+    if (!owner) return [];
+    const n = Number(await c.ownedCount(owner));
+    const ids = await Promise.all(Array.from({ length: n }, (_, i) => c.ownedTokenAt(owner, i)));
+    return ids.map(Number).sort((a, b) => a - b);
+  }
+
+  async function getOwnedCapsules(addr) {
+    const ids = await getOwnedTokenIds(addr);
+    return (await Promise.all(ids.map(getCapsule))).filter(Boolean);
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Capsules: owner actions
+  // ---------------------------------------------------------------------------------------------
+  async function mintEncrypted({ title, plaintextUtf8, enableViewKey, viewKeyText, encMode }) {
+    await ensureWritable();
+    await ensureTosAccepted("Sealing a capsule", true);
+    const mode = (typeof encMode === "number") ? encMode : ENC_MODE_CLASSIC;
+    const t = validateTitle(title);
+    await refreshOnchain();
+    let ownerKey;
+    if (mode === ENC_MODE_CLASSIC) {
+      await ensureClassicKey();
+      if (!state.classicOnchainPubKey) throw coded("NOT_REGISTERED", "Register your Classic key before sealing.");
+      if (ethers.hexlify(state.classicEncPublicKey).toLowerCase() !== state.classicOnchainPubKey) {
+        throw coded("KEY_MISMATCH", "The Classic key on this device is not the one registered for your account. Import the registered key, or register this one.");
+      }
+      ownerKey = state.classicEncPublicKey;
+    } else if (mode === ENC_MODE_PQC) {
+      await ensurePqcKey();
+      if (!state.pqcOnchainPubKeyHash) throw coded("NOT_REGISTERED", "Register your post-quantum key before sealing.");
+      if (ethers.keccak256(state.pqcPubKeyBytes).toLowerCase() !== state.pqcOnchainPubKeyHash.toLowerCase()) {
+        throw coded("KEY_MISMATCH", "The post-quantum key on this device is not the one registered for your account. Import the registered key, or register this one.");
+      }
+      ownerKey = state.pqcPubKeyBytes;
+    } else {
+      throw new Error("Unknown encryption mode.");
+    }
+    const enc = await encryptMetadata(plaintextUtf8, ownerKey, { enableViewKey, viewKeyText, encMode: mode });
+    const fee = await getMintFee(enc.plaintextBytes);
+    const r = await _tx("Seal capsule", c => c.mint(t, enc.metaCipher, enc.ownerEncDEK, enc.dekHash, enc.viewWrap, mode, { value: fee }));
+    let tokenId = null;
+    for (const log of r.receipt.logs || []) {
+      try {
+        const parsed = state.contract.interface.parseLog(log);
+        if (parsed && parsed.name === "Minted") { tokenId = Number(parsed.args.tokenId); break; }
+      } catch (_) {}
+    }
+    if (tokenId != null && enableViewKey) saveViewKey(tokenId, viewKeyText);
+    return { tokenId, txHash: r.hash, feeWei: fee, plaintextBytes: enc.plaintextBytes };
+  }
+
+  async function setListing(tokenId, open, priceWei) {
+    return _tx(open ? "List capsule" : "Unlist capsule", c => c.setListing(tokenId, open, open ? priceWei : 0n));
   }
 
   async function setTitle(tokenId, newTitle) {
-    if (!state.contract || !state.signer) throw new Error("Connect wallet first.");
-    const t = validateTitleBasic(newTitle);
-    const tx = await state.contract.setTitle(tokenId, t);
-    await tx.wait();
-    return tx.hash;
-  }
-
-  function cipherPreviewText(hexStr, maxChars = 300) {
-    const s = String(hexStr || "");
-    if (!s) return "—";
-    if (s.length <= maxChars) return s;
-    return s.slice(0, maxChars) + "…";
-  }
-  async function createOffer(tokenId, expiry, valueWei) {
-    if (!state.contract || !state.signer) throw new Error("Connect wallet first.");
-    const tx = await state.contract.createOffer(tokenId, expiry, { value: valueWei });
-    await tx.wait();
-    return tx.hash;
-  }
-
-  async function cancelOffer(tokenId) {
-    if (!state.contract || !state.signer) throw new Error("Connect wallet first.");
-    const tx = await state.contract.cancelOffer(tokenId);
-    await tx.wait();
-    return tx.hash;
-  }
-
-  async function refundExpiredOffer(tokenId, buyerAddr) {
-    if (!state.contract || !state.signer) throw new Error("Connect wallet first.");
-    const tx = await state.contract.refundExpiredOffer(tokenId, buyerAddr);
-    await tx.wait();
-    return tx.hash;
-  }
-
-  async function getOffer(tokenId, buyerAddr) {
-    const c = await getReadContract();
-    const [amountWei, expiry, buyerKeyRef] = await c.getOffer(tokenId, buyerAddr);
-    return {
-      amountWei: BigInt(amountWei.toString()),
-      expiry: Number(expiry),
-      buyerKeyRef
-    };
-  }
-
-
-  async function getOffersForToken(tokenId, cursor = 0, size = 50) {
-    const c = await getReadContract();
-    const nBig = await c.offerCount(tokenId);
-    const n = BigInt(nBig.toString());
-    const cur = BigInt(cursor);
-    const sz = BigInt(size);
-    if (cur >= n) return { rows: [], newCursor: Number(cur) };
-    let end = cur + sz;
-    if (end > n) end = n;
-    const outLen = Number(end - cur);
-    const idxs = Array.from({ length: outLen }, (_, i) => cur + BigInt(i));
-
-    const buyers = await Promise.all(idxs.map((ix) => c.offerBuyerAt(tokenId, ix)));
-
-    const offers = await Promise.all(buyers.map((b) => c.getOffer(tokenId, b)));
-    const dels = await Promise.all(buyers.map((b) => c.getDelivery(tokenId, b)));
-
-    const rows = buyers.map((b, i) => {
-      const o = offers[i];
-      const d = dels[i];
-      const amountWei = o.amountWei !== undefined ? o.amountWei : o[0];
-      const expiry = o.expiry !== undefined ? o.expiry : o[1];
-      const buyerKeyRef = o.buyerKeyRef !== undefined ? o.buyerKeyRef : o[2];
-      const seller = d.seller !== undefined ? d.seller : d[0];
-      const deliveredAt = d.deliveredAt !== undefined ? d.deliveredAt : d[1];
-      return {
-        buyer: String(b),
-        amountWei: BigInt(amountWei.toString()),
-        expiry: Number(expiry),
-        buyerKeyRef,
-        deliverySeller: String(seller),
-        deliveredAt: Number(deliveredAt),
-      };
-    });
-
-    return { rows, newCursor: Number(end) };
-  }
-
-  async function getOffersForBuyer(buyerAddr, cursor = 0, size = 50) {
-    const c = await getReadContract();
-    const nBig = await c.buyerOfferCount(buyerAddr);
-    const n = BigInt(nBig.toString());
-    const cur = BigInt(cursor);
-    const sz = BigInt(size);
-    if (cur >= n) return { rows: [], newCursor: Number(cur) };
-    let end = cur + sz;
-    if (end > n) end = n;
-    const outLen = Number(end - cur);
-    const idxs = Array.from({ length: outLen }, (_, i) => cur + BigInt(i));
-
-    const tids = await Promise.all(idxs.map((ix) => c.buyerOfferTokenAt(buyerAddr, ix)));
-
-    const offers = await Promise.all(tids.map((tid) => c.getOffer(tid, buyerAddr)));
-    const dels = await Promise.all(tids.map((tid) => c.getDelivery(tid, buyerAddr)));
-
-    const rows = tids.map((tid, i) => {
-      const o = offers[i];
-      const d = dels[i];
-      const amountWei = o.amountWei !== undefined ? o.amountWei : o[0];
-      const expiry = o.expiry !== undefined ? o.expiry : o[1];
-      const seller = d.seller !== undefined ? d.seller : d[0];
-      const deliveredAt = d.deliveredAt !== undefined ? d.deliveredAt : d[1];
-      return {
-        tokenId: tid.toString(),
-        amountWei: BigInt(amountWei.toString()),
-        expiry: Number(expiry),
-        deliverySeller: String(seller),
-        deliveredAt: Number(deliveredAt),
-      };
-    });
-
-    return { rows, newCursor: Number(end) };
-  }
-
-  async function getDelivery(tokenId, buyerAddr) {
-    const c = await getReadContract();
-    const [seller, deliveredAt, ownerEncDEK, viewWrap] = await c.getDelivery(tokenId, buyerAddr);
-    return {
-      seller,
-      deliveredAt: Number(deliveredAt),
-      ownerEncDEKHex: ownerEncDEK,
-      viewWrapHex: viewWrap,
-      ownerEncDEKBytes: ethers.getBytes(ownerEncDEK),
-      viewWrapBytes: ethers.getBytes(viewWrap)
-    };
-  }
-
-  async function revokeDelivery(tokenId, buyerAddr) {
-    if (!state.contract || !state.signer) throw new Error("Connect wallet first.");
-    const tx = await state.contract.revokeDelivery(tokenId, buyerAddr);
-    await tx.wait();
-    return tx.hash;
+    const t = validateTitle(newTitle);
+    return _tx("Rename capsule", c => c.setTitle(tokenId, t));
   }
 
   async function getEraseState(tokenId) {
-  const c = await getReadContract();
-  const [active, field, nextWord] = await c.getEraseState(tokenId);
-  return { active: !!active, field: Number(field), nextWord: Number(nextWord) };
-}
-
-  async function eraseTokenData(tokenId, maxWords) {
-  if (!state.contract || !state.signer) throw new Error("Connect wallet first.");
-  const mw = (maxWords == null) ? 600 : Number(maxWords);
-  if (!Number.isFinite(mw) || mw <= 0) throw new Error("Bad maxWords");
-  const tx = await state.contract.eraseTokenData(tokenId, mw);
-  await tx.wait();
-  return tx.hash;
-}
-
-  async function burn(tokenId) {
-    if (!state.contract || !state.signer) throw new Error("Connect wallet first.");
-    const tx = await state.contract.burn(tokenId);
-    await tx.wait();
-    return tx.hash;
+    const c = await getReadContract();
+    const [active, field, nextWord] = await c.getEraseState(tokenId);
+    return { active: !!active, field: Number(field), nextWord: Number(nextWord) };
   }
 
-function guessScanWindow(currentBlock) {
-  const cfg = window.CIPNFT_CONFIG || {};
-  if (cfg.DEPLOYMENT_BLOCK && cfg.DEPLOYMENT_BLOCK > 0) return { from: cfg.DEPLOYMENT_BLOCK, to: currentBlock };
-  // default: last ~200k blocks
-  const from = Math.max(0, currentBlock - 200000);
-  return { from, to: currentBlock };
-}
+  // Storage words a capsule's data occupies (what a full erase clears).
+  function eraseWordsFor(cipherLen, encMode) {
+    const env = encMode === ENC_MODE_PQC ? PQC_OWNER_ENVELOPE_BYTES : OWNER_ENVELOPE_BYTES_CLASSIC;
+    return Math.ceil(cipherLen / 32) + Math.ceil(env / 32) + Math.ceil(VIEW_WRAP_BYTES / 32) + 3;
+  }
 
-window.CIPNFT = {
-    ABI,
-    state,
+  async function eraseTokenData(tokenId, maxWords) {
+    const mw = maxWords == null ? 600 : Number(maxWords);
+    if (!Number.isFinite(mw) || mw <= 0) throw coded("BAD_MAXWORDS", "Choose how many storage words to clear per step.");
+    return _tx("Erase capsule data", c => c.eraseTokenData(tokenId, mw));
+  }
 
-    // constants
-    ENC_MODE_CLASSIC,
-    ENC_MODE_PQC,
-    PQC_PUBKEY_BYTES,
-    PQC_OWNER_ENVELOPE_BYTES,
-    OWNER_ENVELOPE_BYTES_CLASSIC,
-    VIEW_WRAP_BYTES,
-    MAX_PLAINTEXT,
+  async function burn(tokenId) {
+    return _tx("Burn capsule", c => c.burn(tokenId));
+  }
 
-    // utils
-    fmtErr,
-    shortAddr,
-    bytesLenUtf8,
-    downloadText,
-    confirmModal,
-    nativeSymbol,
-    expectedChainId,
-    keyLoginStatusText,
-    renderWalletHeader,
-    setPreferredEncMode,
-    toEtherString,
-    toNativeString,
-    nowSec,
-    chainNowSec,
-    cipherPreviewText,
+  // ---------------------------------------------------------------------------------------------
+  // Offers, deliveries and purchases
+  // ---------------------------------------------------------------------------------------------
+  async function getOffer(tokenId, buyerAddr) {
+    const c = await getReadContract();
+    const [amountWei, expiry, buyerKeyRef] = await c.getOffer(tokenId, buyerAddr);
+    return { amountWei: BigInt(amountWei), expiry: Number(expiry), buyerKeyRef: String(buyerKeyRef) };
+  }
 
-    // wallet + chain
-    init,
-    ensureReadProvider,
-    getReadContract,
-    ensureProvider,
-    connectWallet,
-    autoConnectIfAuthorized,
-    bootstrap,
-    refreshOnchain,
-    acceptCurrentTos,
+  async function getSaleNonce(tokenId, blockTag) {
+    if (!(await isV11())) return 0;
+    const c = await getReadContract();
+    return Number(await c.saleNonce(tokenId, _ov(blockTag)));
+  }
 
-    // classic key
-    deriveKeyFromSignature,
-    importSeed,
-    clearSeed,
-    registerPubKey,
-    getMyOnchainPubKey,
-    ensureClassicKey,
+  // v1.1: (seller, deliveredAt, nonce, deliveryHash, ownerEncDEK, viewWrap); v1.0 has no nonce or hash.
+  async function getDelivery(tokenId, buyerAddr, blockTag) {
+    const ov = _ov(blockTag);
+    let seller, deliveredAt, nonce = 0, deliveryHash = null, env, vw;
+    if (await isV11()) {
+      const c = await getReadContract();
+      [seller, deliveredAt, nonce, deliveryHash, env, vw] = await c.getDelivery(tokenId, buyerAddr, ov);
+    } else {
+      [seller, deliveredAt, env, vw] = await _legacyContract(await ensureReadProvider()).getDelivery(tokenId, buyerAddr, ov);
+    }
+    const envBytes = ethers.getBytes(env);
+    const vwBytes = ethers.getBytes(vw);
+    return {
+      seller: String(seller), deliveredAt: Number(deliveredAt), nonce: Number(nonce),
+      deliveryHash: deliveryHash ? String(deliveryHash) : null,
+      ownerEncDEKBytes: envBytes, viewWrapBytes: vwBytes,
+      // identifies the delivered bytes on both versions (v1.0 has no delivery hash)
+      fingerprint: ethers.keccak256(ethers.concat([envBytes, vwBytes]))
+    };
+  }
 
-    // pqc key
-    generatePqcKey,
-    derivePqcKeyFromSignature,
-    importPqcSeed,
-    clearPqcSeed,
-    registerPqcPubKey,
-    getMyOnchainPqcPubKey,
-    ensurePqcKey,
+  function _deliveryState(d, nonce, owner) {
+    if (!d || !d.deliveredAt) return "none";
+    if (owner && d.seller && owner.toLowerCase() !== d.seller.toLowerCase()) return "stale";
+    if (d.deliveryHash && d.nonce !== nonce) return "stale";
+    return "current";
+  }
 
-    // view key + crypto
-    randomViewKeyText,
-    viewKeyToSymmetricKey,
+  // Offers on one capsule (seller's view).
+  async function getOffersForToken(tokenId) {
+    const c = await getReadContract();
+    const n = Number(await c.offerCount(tokenId));
+    const buyers = await Promise.all(Array.from({ length: n }, (_, i) => c.offerBuyerAt(tokenId, i)));
+    const [offers, dels, nonce, owner] = await Promise.all([
+      Promise.all(buyers.map(b => getOffer(tokenId, b))),
+      Promise.all(buyers.map(b => getDelivery(tokenId, b))),
+      getSaleNonce(tokenId),
+      c.ownerOf(tokenId).catch(() => null)
+    ]);
+    return buyers.map((b, i) => Object.assign({ tokenId: Number(tokenId), buyer: String(b) }, offers[i], {
+      delivery: dels[i], deliveryState: _deliveryState(dels[i], nonce, owner ? String(owner) : null)
+    }));
+  }
 
-    encryptMetadata,
-    decryptDEKAsOwner,
-    decryptDEKWithViewKey,
-    verifyDekHash,
-    decryptMetaCipher,
+  // Offers made by one account (buyer's view).
+  async function getOffersForBuyer(buyerAddr) {
+    const c = await getReadContract();
+    const buyer = buyerAddr || state.address;
+    const n = Number(await c.buyerOfferCount(buyer));
+    const ids = (await Promise.all(Array.from({ length: n }, (_, i) => c.buyerOfferTokenAt(buyer, i)))).map(Number);
+    return await Promise.all(ids.map(async (tid) => {
+      const [offer, del, nonce, capsule] = await Promise.all([getOffer(tid, buyer), getDelivery(tid, buyer), getSaleNonce(tid), getCapsule(tid)]);
+      return Object.assign({ tokenId: tid, buyer }, offer, {
+        delivery: del, deliveryState: _deliveryState(del, nonce, capsule ? capsule.owner : null), capsule
+      });
+    }));
+  }
 
-    // high-level flows
-    mintEncrypted,
-    getTokenBundle,
-    getTokenCard,
-    deliverOffer,
-    verifyDeliveryForBuyer,
-    finalizeOffer,
+  async function createOffer(tokenId, expirySec, valueWei) {
+    await ensureWritable();
+    await ensureTosAccepted("Making an offer");
+    return _tx("Make offer", c => c.createOffer(tokenId, expirySec, { value: valueWei }));
+  }
 
-    // listings/offers/erase
-    getListed,
-    getListedLatest,
-    setListing,
-    setTitle,
-    createOffer,
-    cancelOffer,
-    refundExpiredOffer,
-    getOffer,
-    getOffersForToken,
-    getOffersForBuyer,
-    getDelivery,
-    revokeDelivery,
-    getEraseState,
-    eraseTokenData,
-    burn,
+  async function cancelOffer(tokenId) {
+    return _tx("Cancel offer", c => c.cancelOffer(tokenId));
+  }
 
-    // legacy
-    guessScanWindow
+  async function refundExpiredOffer(tokenId, buyerAddr) {
+    const buyer = buyerAddr || state.address;
+    return _tx("Reclaim escrow", c => c.refundExpiredOffer(tokenId, buyer));
+  }
+
+  // Seller: re-wrap the capsule key to the buyer's registered key and post it.
+  // viewKeyMode: "none" (default), "keep" (the capsule's current view key) or "new" (newViewKeyText).
+  async function deliverOffer({ tokenId, buyerAddr, viewKeyMode = "none", newViewKeyText }) {
+    await ensureWritable();
+    await ensureTosAccepted("Delivering a key");
+    const bundle = await getTokenBundle(tokenId);
+    if (bundle.eraseActive) throw coded("ERASE_IN_PROGRESS", "This capsule's data is being erased, so it cannot be delivered.");
+    if (bundle.owner.toLowerCase() !== state.address.toLowerCase()) throw coded("NOT_OWNER", "Only the owner can deliver.");
+    const dek = await decryptDEKAsOwner(bundle.ownerEncDEKBytes, bundle.encMode);
+    verifyDekHash(dek, bundle.dekHash);
+    const offer = await getOffer(tokenId, buyerAddr);
+    if (!offer.expiry) throw coded("NO_OFFER", "This buyer has no offer on this capsule.");
+    if (offer.expiry < await chainNowSec()) throw coded("EXPIRED", "This offer has expired.");
+    if (!offer.buyerKeyRef || offer.buyerKeyRef === ZERO32) throw coded("NO_BUYER_KEYREF", "The offer has no buyer key.");
+    let env;
+    if (bundle.encMode === ENC_MODE_CLASSIC) {
+      env = sodium.crypto_box_seal(dek, ethers.getBytes(offer.buyerKeyRef));
+    } else {
+      const pk = await getOnchainPqcPubKey(buyerAddr);
+      if (pk.length !== PQC_PUBKEY_BYTES) throw coded("NO_BUYER_PQC_PUBKEY", "The buyer has no post-quantum key registered.");
+      if (ethers.keccak256(pk).toLowerCase() !== offer.buyerKeyRef.toLowerCase()) throw coded("BUYER_KEY_CHANGED", ERROR_HINTS["BUYER_KEY_CHANGED()"]);
+      env = await _wrapDekPqc(dek, pk);
+    }
+    let vw = new Uint8Array([]);
+    if (viewKeyMode === "keep") vw = bundle.viewWrapBytes;
+    else if (viewKeyMode === "new") {
+      if (!newViewKeyText || String(newViewKeyText).length < 16) throw coded("BAD_VIEW_KEY", "The view key must be at least 16 characters.");
+      vw = _wrapViewKey(dek, newViewKeyText);
+    }
+    return _tx("Deliver key", c => c.deliverOffer(tokenId, buyerAddr, env, vw));
+  }
+
+  async function revokeDelivery(tokenId, buyerAddr) {
+    return _tx("Revoke delivery", c => c.revokeDelivery(tokenId, buyerAddr));
+  }
+
+  /**
+   * v1.1 delivery hash, computed from the delivery bytes the buyer verified:
+   * keccak256(abi.encode(keccak256("CIPNFT.delivery.v1"), chainId, contract, tokenId, buyer, seller,
+   *                      nonce, keccak256(ownerEncDEK), keccak256(viewWrap)))
+   */
+  function computeDeliveryHash({ chainId, contractAddress, tokenId, buyer, seller, nonce, ownerEncDEKBytes, viewWrapBytes }) {
+    const enc = ethers.AbiCoder.defaultAbiCoder().encode(
+      ["bytes32", "uint256", "address", "uint256", "address", "address", "uint32", "bytes32", "bytes32"],
+      [ethers.id(DELIVERY_TAG), BigInt(chainId), contractAddress, BigInt(tokenId), buyer, seller, Number(nonce),
+        ethers.keccak256(ownerEncDEKBytes), ethers.keccak256(viewWrapBytes)]
+    );
+    return ethers.keccak256(enc);
+  }
+
+  const VERIFY_REASONS = {
+    NO_OFFER: "You have no offer on this capsule.",
+    EXPIRED: "Your offer has expired. Reclaim the escrow instead.",
+    NOT_DELIVERED: "The seller has not delivered the key yet.",
+    SELLER_NOT_OWNER: "The seller no longer owns this capsule. Cancel the offer to get your escrow back.",
+    ERASE_IN_PROGRESS: "The seller is erasing this capsule's data. Cancel the offer to get your escrow back.",
+    STALE_DELIVERY: "This delivery is out of date: the capsule changed after it was made. Ask the seller to deliver again.",
+    DECRYPT_FAILED: "The delivered key does not open with your encryption key. Do not pay; ask the seller to deliver again or cancel the offer.",
+    HASH_MISMATCH: "The delivered key is not this capsule's key. Do not pay; cancel the offer or ask the seller to deliver again.",
+    META_DECRYPT_FAILED: "The delivered key does not decrypt the capsule. Do not pay.",
+    DELIVERY_HASH_MISMATCH: "The delivery record does not match the delivered bytes. Do not pay.",
+    DELIVERY_CHANGED: "The delivery changed after you checked it. Check it again before paying."
+  };
+
+  /**
+   * Buyer: check a delivery before paying. Every read is pinned to one block, so the bytes checked
+   * are exactly the bytes the returned deliveryHash commits to. With withPlaintext the decrypted
+   * content is returned for the buyer to inspect.
+   */
+  async function verifyDeliveryForBuyer(tokenId, buyerAddr, opts = {}) {
+    const fail = (reason) => ({ ok: false, reason, message: VERIFY_REASONS[reason] || reason });
+    const v11 = await isV11();
+    const p = await ensureReadProvider();
+    const tag = opts.blockTag != null ? opts.blockTag : await p.getBlockNumber();
+    const [block, offerRaw] = await Promise.all([p.getBlock(tag), (await getReadContract()).getOffer(tokenId, buyerAddr, _ov(tag))]);
+    const expiry = Number(offerRaw[1]);
+    if (!expiry) return fail("NO_OFFER");
+    if (block && Number(block.timestamp) > expiry) return fail("EXPIRED");
+    const [bundle, del] = await Promise.all([getTokenBundle(tokenId, tag), getDelivery(tokenId, buyerAddr, tag)]);
+    if (!del.deliveredAt) return fail("NOT_DELIVERED");
+    if (bundle.owner.toLowerCase() !== del.seller.toLowerCase()) return fail("SELLER_NOT_OWNER");
+    if (v11) {
+      if (bundle.eraseActive) return fail("ERASE_IN_PROGRESS");
+      if (del.nonce !== await getSaleNonce(tokenId, tag)) return fail("STALE_DELIVERY");
+    }
+    let dek;
+    try { dek = await decryptDEKAsOwner(del.ownerEncDEKBytes, bundle.encMode); } catch (e) {
+      if (e && e.code === "NO_LOCAL_KEY") throw e;
+      return fail("DECRYPT_FAILED");
+    }
+    try { verifyDekHash(dek, bundle.dekHash); } catch (_) { return fail("HASH_MISMATCH"); }
+    let plaintext;
+    try { plaintext = decryptMetaCipher(bundle.metaCipherBytes, dek); } catch (_) { return fail("META_DECRYPT_FAILED"); }
+    let deliveryHash = null;
+    if (v11) {
+      deliveryHash = computeDeliveryHash({
+        chainId: contractChainId(), contractAddress: state.contractAddress, tokenId, buyer: buyerAddr,
+        seller: del.seller, nonce: del.nonce, ownerEncDEKBytes: del.ownerEncDEKBytes, viewWrapBytes: del.viewWrapBytes
+      });
+      if (!del.deliveryHash || deliveryHash.toLowerCase() !== del.deliveryHash.toLowerCase()) return fail("DELIVERY_HASH_MISMATCH");
+    }
+    const out = {
+      ok: true, deliveryHash, fingerprint: del.fingerprint, blockTag: tag, seller: del.seller,
+      amountWei: BigInt(offerRaw[0]), expiry, title: bundle.title, encMode: bundle.encMode,
+      viewWrapSet: del.viewWrapBytes.length > 0, plaintextBytes: utf8Len(plaintext)
+    };
+    if (opts.withPlaintext) out.plaintext = plaintext;
+    return out;
+  }
+
+  // Buyer: verify the delivery again and pay. expected (optional) is the deliveryHash (v1.1) or
+  // fingerprint (v1.0) the buyer inspected; payment stops if the delivery changed since then.
+  async function finalizeOffer(tokenId, expected) {
+    await ensureWritable();
+    const chk = await verifyDeliveryForBuyer(tokenId, state.address);
+    if (!chk.ok) throw coded(chk.reason, chk.message);
+    const v11 = await isV11();
+    if (expected) {
+      const now = String(v11 ? chk.deliveryHash : chk.fingerprint).toLowerCase();
+      if (now !== String(expected).toLowerCase()) throw coded("DELIVERY_CHANGED", VERIFY_REASONS.DELIVERY_CHANGED);
+    }
+    if (v11) return _tx("Complete purchase", c => c.finalizeOffer(tokenId, chk.deliveryHash));
+    return _tx("Complete purchase", () => _legacyContract(state.signer).finalizeOffer(tokenId));
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Credited payouts (v1.1)
+  // ---------------------------------------------------------------------------------------------
+  async function getPendingPayments(addr) {
+    if (!(await isV11())) return 0n;
+    const who = addr || state.address;
+    if (!who) return 0n;
+    const c = await getReadContract();
+    return BigInt(await c.pendingPayments(who));
+  }
+
+  async function withdrawPayments(to) {
+    if (!(await isV11())) throw coded("NOT_SUPPORTED", "This contract version has no credited payouts.");
+    let dest;
+    try { dest = ethers.getAddress(String(to || state.address).trim()); } catch (_) { throw coded("BAD_ADDRESS", "Enter a valid 0x address."); }
+    return _tx("Withdraw credited funds", c => c.withdrawPayments(dest));
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Public API
+  // ---------------------------------------------------------------------------------------------
+  window.CIPNFT = {
+    ABI, state, hooks,
+    ENC_MODE_CLASSIC, ENC_MODE_PQC, PQC_PUBKEY_BYTES, PQC_OWNER_ENVELOPE_BYTES, OWNER_ENVELOPE_BYTES_CLASSIC,
+    VIEW_WRAP_BYTES, MAX_PLAINTEXT, MAX_TITLE_BYTES, MAX_TITLE_WORDS,
+
+    // config and formatting
+    nativeSymbol, chainName, expectedChainId, contractChainId, explorerUrl, contractChoices, selectContract,
+    shortAddr, shortHash, formatAmount, parseAmount, utf8Len, checkTitle, validateTitle, downloadText,
+    nowSec, chainNowSec, fmtErr, revertName, isUserRejected,
+
+    // wallet and chain
+    init, bootstrap, ensureReadProvider, getReadContract, refreshOnchain, getContractVersion, isV11,
+    listWallets, hasWallet, walletDeepLinks, connectWallet, autoConnectIfAuthorized, disconnect,
+    isWrongChain, switchToExpectedChain, ensureWritable,
+
+    // terms
+    getTosText, acceptCurrentTos, ensureTosAccepted,
+
+    // keys
+    keyStatus, setPreferredEncMode,
+    deriveKeyFromSignature, importSeed, clearSeed, registerPubKey, getMyOnchainPubKey, ensureClassicKey,
+    generatePqcKey, derivePqcKeyFromSignature, importPqcSeed, clearPqcSeed, registerPqcPubKey, getMyOnchainPqcPubKey, ensurePqcKey,
+    randomViewKeyText, viewKeyToSymmetricKey, saveViewKey, loadViewKey,
+
+    // cryptography
+    encryptMetadata, decryptDEKAsOwner, decryptDEKWithViewKey, verifyDekHash, decryptMetaCipher,
+
+    // capsules
+    getMintFee, mintEncrypted, getTokenCard, getCapsule, getTokenBundle, getListedLatest,
+    getOwnedTokenIds, getOwnedCapsules, setListing, setTitle, getEraseState, eraseWordsFor, eraseTokenData, burn,
+
+    // sales
+    getOffer, getSaleNonce, getDelivery, getOffersForToken, getOffersForBuyer, createOffer, cancelOffer,
+    refundExpiredOffer, deliverOffer, revokeDelivery, computeDeliveryHash, verifyDeliveryForBuyer, finalizeOffer,
+    getPendingPayments, withdrawPayments
   };
 })();

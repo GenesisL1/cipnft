@@ -1,27 +1,19 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>CIPNFT — Redirecting…</title>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Redirecting · CIPNFT</title>
+  <meta name="robots" content="noindex">
   <script>
-    // Legacy URL: verify.html → mint.html (Load Token card)
-    (function(){
-      try {
-        const u = new URL(window.location.href);
-        const tid = u.searchParams.get('tokenId');
-        let dest = './mint.html#load-token-card';
-        if (tid && String(tid).trim() !== '') {
-          dest = `./mint.html?tokenId=${encodeURIComponent(String(tid).trim())}#load-token-card`;
-        }
-        window.location.replace(dest);
-      } catch (_) {
-        window.location.replace('./mint.html#load-token-card');
-      }
+    // Earlier URL: verify.html?tokenId=N now opens the capsule in the Vault.
+    (function () {
+      var id = new URLSearchParams(location.search).get("tokenId");
+      location.replace(id && /^\d+$/.test(id.trim()) ? "./mint.html#open-" + id.trim() : "./mint.html#open");
     })();
   </script>
 </head>
 <body>
-  Redirecting to the CIPNFT Console…
+  <p><a href="./mint.html#open">Open a capsule in the Vault</a></p>
 </body>
 </html>

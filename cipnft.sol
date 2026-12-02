@@ -3,26 +3,37 @@
 pragma solidity ^0.8.20;
 
 /**
- * CryptonftEncryptedListingNFT (Browser-only reference implementation)
+ * CryptonftEncryptedListingNFT — CIPNFT reference contract, v1.1 (browser-only client)
  *
  * Core:
  * - Stores encrypted metadata fully on-chain (ciphertext only).
- * - Keeps a per-owner encrypted DEK "envelope" so only the current owner can decrypt.
+ * - Keeps a per-owner encrypted DEK "envelope" so only the current owner can decrypt:
+ *   classic (X25519 sealed box, 80 bytes) or post-quantum (ML-KEM-768 + XChaCha20-Poly1305, 1160 bytes).
  * - Optional plaintext "view key": if shared, anyone can decrypt metadata (via on-chain DEK wrap).
  *
- * Trading:
- * - On-chain listings: openToTransfer + price, discoverable via getListed().
- * - Escrowed offers: buyer deposits exact price; owner accepts by re-wrapping DEK to buyer and transferring atomically.
+ * Trading (the only way a token changes owner):
+ * - Listing: setListing(open, price), discoverable via listedCount()/listedTokenAt().
+ * - Offer: the buyer escrows the exact price (createOffer).
+ * - Deliver: the owner posts the DEK re-wrapped to the buyer's key (deliverOffer). No transfer, no payment.
+ * - Finalize: the buyer verifies the delivery off-chain, then calls finalizeOffer quoting its deliveryHash;
+ *   the contract installs the delivered envelope, transfers the token and pays the seller.
+ * - Until finalizeOffer the buyer may withdraw (cancelOffer); see the note on cancelOffer.
  *
  * Governance / UX:
  * - On-chain Terms of Service (TOS) text (versioned).
- * - Users must accept the CURRENT TOS on-chain before minting.
+ * - The CURRENT TOS must be accepted on-chain before minting, making an offer or delivering.
  * - Mint fees: (flat fee) + (per-byte fee * plaintext bytes), admin-updatable.
  * - Fees accumulate on the contract and can be withdrawn by admin without touching escrowed offers.
+ * - Payouts that cannot be sent are credited to pendingPayments and withdrawn with withdrawPayments.
+ *
+ * ERC-721: ownership reads, enumeration of owners' tokens and Transfer events follow ERC-721, so wallets
+ * and explorers can index tokens. approve, setApprovalForAll, transferFrom and safeTransferFrom always
+ * revert (TRANSFERS_DISABLED): a transfer without re-wrapping the envelope would leave the new owner
+ * unable to decrypt.
  *
  * IMPORTANT REALITIES:
- * - The chain cannot verify that a provided newOwnerEncDEK decrypts to the correct DEK (no X25519 on EVM).
- *   Clients must verify DEK correctness using dekHash (keccak256(DEK)).
+ * - The chain cannot verify that a provided newOwnerEncDEK decrypts to the correct DEK (no X25519 or
+ *   ML-KEM on the EVM). Clients must verify DEK correctness using dekHash (keccak256(DEK)).
  * - Previous owners can keep plaintext/keys once they have decrypted; revocation is not possible.
  * - "Erase from state" can scrub current storage slots, but cannot erase blockchain history.
  */
@@ -47,10 +58,6 @@ interface IERC721 is IERC165 {
     function transferFrom(address from, address to, uint256 tokenId) external;
     function safeTransferFrom(address from, address to, uint256 tokenId) external;
     function safeTransferFrom(address from, address to, uint256 tokenId, bytes calldata data) external;
-}
-
-interface IERC721Receiver {
-    function onERC721Received(address operator, address from, uint256 tokenId, bytes calldata data) external returns (bytes4);
 }
 
 interface IERC721Metadata is IERC721 {
@@ -84,13 +91,14 @@ contract CryptonftEncryptedListingNFT is ERC165, IERC721Metadata {
     error BAD_VIEW_WRAP();
     error BUYER_KEY_CHANGED();
     error CIPHER_TOO_SMALL();
-    error DISABLED_USE_ACCEPT_OFFER();
+    error DELIVERY_MISMATCH();
     error EMPTY_TOS();
+    error ERASE_IN_PROGRESS();
     error EXPIRED();
     error INSUFFICIENT_FEE();
     error META_TOO_LARGE();
+    error NOTHING_TO_WITHDRAW();
     error NOT_ADMIN();
-    error NOT_AUTH();
     error NOT_CURRENT_TOS();
     error NOT_DELIVERED();
     error NOT_EXPIRED();
@@ -108,20 +116,22 @@ contract CryptonftEncryptedListingNFT is ERC165, IERC721Metadata {
     error NO_TOS();
     error OFFER_EXISTS();
     error OWNER_CANNOT_OFFER();
-    error PAY_FAILED();
     error PLAINTEXT_TOO_LARGE();
     error PRICE_CHANGED();
     error REENTRANCY();
-    error REFUND_FAILED();
     error SELLER_NOT_OWNER();
+    error STALE_DELIVERY();
     error TITLE_TOO_MANY_WORDS();
     error TOS_NOT_ACCEPTED();
-    error UNSAFE_RECEIVER();
+    error TRANSFERS_DISABLED();
     error WITHDRAW_FAILED();
     error ZERO_ADDR();
 
 
     // ---------- Constants ----------
+    // Contract interface version. v1.0 (the first deployment) has no VERSION getter.
+    string public constant VERSION = "1.1.0";
+
     uint256 public constant MAX_PLAINTEXT_BYTES = 64 * 1024; // 64 KiB
     uint256 public constant NONCE_BYTES = 24;               // XChaCha20-Poly1305 nonce
     uint256 public constant AEAD_TAG_BYTES = 16;            // Poly1305 tag
@@ -158,6 +168,16 @@ contract CryptonftEncryptedListingNFT is ERC165, IERC721Metadata {
     uint256 public flatMintFeeWei;  // flat mint fee
     uint256 public accumulatedFees; // fees collected (withdrawable by admin)
 
+    // ---------- Payouts that could not be sent ----------
+    // Refunds, sale proceeds and excess mint fees are sent directly. If the recipient cannot
+    // receive native coin (e.g. a contract without a payable receive function), the amount is
+    // credited here instead, and the recipient withdraws it to any address it chooses.
+    mapping(address => uint256) public pendingPayments;
+
+    // Gas forwarded with a direct payout: enough for a contract wallet to record the payment
+    // (a few storage reads and writes), too little for a recipient to grief the caller.
+    uint256 public constant PAYOUT_GAS = 100_000;
+
     // ---------- Offer anti-spam controls ----------
     // Maximum offer expiry duration from creation time (seconds). Default: 7 days.
     uint64 public maxOfferDurationSec;
@@ -171,10 +191,10 @@ contract CryptonftEncryptedListingNFT is ERC165, IERC721Metadata {
 
     mapping(uint256 => address) private _owners;
     mapping(address => uint256) private _balances;
-    // NOTE: Standard ERC721 approvals are intentionally not supported.
-    // Transfers must occur via finalizeOffer() so the DEK envelope is updated
-    // in the same state transition. Approve/transfer functions remain in the
-    // interface for compatibility but revert or return constants.
+    // NOTE: Standard ERC721 approvals and transfers are intentionally not supported.
+    // Transfers happen only in finalizeOffer(), which installs the buyer's DEK envelope
+    // in the same state transition. approve/setApprovalForAll/transferFrom/safeTransferFrom
+    // revert with TRANSFERS_DISABLED; getApproved/isApprovedForAll return constants.
 
     // ---------- Owner token index (on-chain enumeration) ----------
     // Enables enumeration of tokens owned by an address using contract state only (no event scanning).
@@ -185,7 +205,7 @@ contract CryptonftEncryptedListingNFT is ERC165, IERC721Metadata {
     // ---------- Encryption storage ----------
     struct TokenData {
         bytes metaCipher;     // nonce || ciphertext(tag included)
-        bytes ownerEncDEK;    // sealed-box(DEK) to current owner pubkey
+        bytes ownerEncDEK;    // DEK sealed to the current owner: classic sealed box (80) or ML-KEM-768 envelope (1160)
         bytes viewWrap;       // optional: nonce || aead(DEK) under viewKey-derived symmetric key
         bytes32 dekHash;      // keccak256(DEK) commitment for verification
         uint8  encMode;      // 0=classic envelope, 1=post-quantum envelope
@@ -195,6 +215,15 @@ contract CryptonftEncryptedListingNFT is ERC165, IERC721Metadata {
 
     // tokenId => tos version that was required and accepted at mint time
     mapping(uint256 => uint32) public tosVersionOf;
+
+    // tokenId => sale nonce, incremented on every transfer and on every change to the token's
+    // public or encrypted data (setTitle, the start of eraseTokenData). A delivery records the
+    // nonce it was made at and can only be finalized at that nonce, so it never survives a change
+    // of ownership or a change to the token the buyer verified.
+    mapping(uint256 => uint32) public saleNonce;
+
+    // Domain tag of the delivery hash (see _deliveryHash).
+    bytes32 private constant DELIVERY_TAG = keccak256("CIPNFT.delivery.v1");
 
     // tokenId => public (non-encrypted) short title
     mapping(uint256 => string) private _titles;
@@ -258,6 +287,8 @@ contract CryptonftEncryptedListingNFT is ERC165, IERC721Metadata {
 struct Delivery {
     address seller;
     uint64  deliveredAt;   // unix time (0 = none)
+    uint32  nonce;         // saleNonce of the token when delivered
+    bytes32 deliveryHash;  // _deliveryHash of this delivery; finalizeOffer must quote it
     bytes   ownerEncDEK;   // CLASSIC: 80 bytes; PQC: 1160 bytes (sealed DEK for buyer)
     bytes   viewWrap;      // 0 or 72 bytes
 }
@@ -282,6 +313,9 @@ mapping(uint256 => mapping(address => Delivery)) private _deliveries;
 
     event FeesWithdrawn(address indexed to, uint256 amountWei);
 
+    event PaymentDeferred(address indexed to, uint256 amountWei);
+    event PaymentWithdrawn(address indexed from, address indexed to, uint256 amountWei);
+
     // encryption / nft / market
     event EncryptionPublicKeySet(address indexed user, bytes32 pubKey);
     event PqcPublicKeySet(address indexed user, bytes32 pubKeyHash);
@@ -290,13 +324,16 @@ mapping(uint256 => mapping(address => Delivery)) private _deliveries;
 
     event ListingUpdated(uint256 indexed tokenId, bool open, uint256 priceWei);
 
-    event OfferCreated(uint256 indexed tokenId, address indexed buyer, uint256 amountWei, uint64 expiry, bytes32 buyerKeyRef);
+    event OfferCreated(uint256 indexed tokenId, address indexed buyer, uint256 amountWei, uint64 expiry, bytes32 buyerKeyRef, uint32 tosVersion);
     event OfferCancelled(uint256 indexed tokenId, address indexed buyer);
-    event OfferAccepted(uint256 indexed tokenId, address indexed buyer, uint256 amountWei);
+    // The buyer took back its escrow (cancelOffer, or refundExpiredOffer after expiry) while a delivery
+    // it could have finalized was posted to it: the seller still owned the token and nothing had changed
+    // since the delivery.
+    event OfferWithdrawnAfterDelivery(uint256 indexed tokenId, address indexed buyer, address indexed seller, uint256 amountWei, bytes32 deliveryHash);
 
-event OfferDelivered(uint256 indexed tokenId, address indexed buyer, address indexed seller, uint256 amountWei);
+event OfferDelivered(uint256 indexed tokenId, address indexed buyer, address indexed seller, uint256 amountWei, bytes32 deliveryHash, uint32 tosVersion);
 event OfferDeliveryRevoked(uint256 indexed tokenId, address indexed buyer, address indexed seller);
-event OfferFinalized(uint256 indexed tokenId, address indexed buyer, address indexed seller, uint256 amountWei);
+event OfferFinalized(uint256 indexed tokenId, address indexed buyer, address indexed seller, uint256 amountWei, bytes32 deliveryHash);
 
     event OwnerEnvelopeUpdated(uint256 indexed tokenId, address indexed owner);
     event ViewWrapUpdated(uint256 indexed tokenId, bool enabled);
@@ -391,6 +428,8 @@ event OfferFinalized(uint256 indexed tokenId, address indexed buyer, address ind
     }
 
     // ---------- ERC165 ----------
+    // ERC-721 is reported so wallets and explorers index ownership; its transfer and approval
+    // functions revert (see the contract header).
     function supportsInterface(bytes4 interfaceId) public view virtual override(ERC165, IERC165) returns (bool) {
         return
             interfaceId == type(IERC165).interfaceId ||
@@ -442,7 +481,7 @@ event OfferFinalized(uint256 indexed tokenId, address indexed buyer, address ind
 
     // ---------- ERC721 approvals (disabled) ----------
     function approve(address, uint256) external pure override {
-        revert DISABLED_USE_ACCEPT_OFFER();
+        revert TRANSFERS_DISABLED();
     }
 
     function getApproved(uint256 tokenId) public view override returns (address) {
@@ -451,7 +490,7 @@ event OfferFinalized(uint256 indexed tokenId, address indexed buyer, address ind
     }
 
     function setApprovalForAll(address, bool) external pure override {
-        revert DISABLED_USE_ACCEPT_OFFER();
+        revert TRANSFERS_DISABLED();
     }
 
     function isApprovedForAll(address, address) public pure override returns (bool) {
@@ -459,20 +498,20 @@ event OfferFinalized(uint256 indexed tokenId, address indexed buyer, address ind
     }
 
     /**
-     * WARNING: Standard ERC721 transfers are disabled to prevent "stranding"
-     * encrypted ownership transfers without re-encrypting the DEK envelope.
-     * Use acceptOffer() flow instead.
+     * WARNING: Standard ERC721 transfers are disabled: moving a token without re-wrapping its
+     * DEK envelope would leave the new owner unable to decrypt. Tokens change owner only through
+     * the offer flow (createOffer -> deliverOffer -> finalizeOffer).
      */
     function transferFrom(address, address, uint256) external pure override {
-        revert DISABLED_USE_ACCEPT_OFFER();
+        revert TRANSFERS_DISABLED();
     }
 
     function safeTransferFrom(address, address, uint256) external pure override {
-        revert DISABLED_USE_ACCEPT_OFFER();
+        revert TRANSFERS_DISABLED();
     }
 
     function safeTransferFrom(address, address, uint256, bytes calldata) external pure override {
-        revert DISABLED_USE_ACCEPT_OFFER();
+        revert TRANSFERS_DISABLED();
     }
 
     // ---------- Key registration ----------
@@ -496,11 +535,13 @@ event OfferFinalized(uint256 indexed tokenId, address indexed buyer, address ind
     // ---------- Mint ----------
     /**
      * metaCipher: nonce(24) || XChaCha20-Poly1305(ciphertext with 16-byte tag included)
-     * ownerEncDEK: sealed-box(DEK32) => 80 bytes
+     * ownerEncDEK: classic sealed box of DEK32 => 80 bytes, or
+     *              PQC: ML-KEM-768 ciphertext(1088) || nonce(24) || aead(DEK32, tag) => 1160 bytes
      * viewWrap: optional nonce(24) || aead(DEK32, tag) => 72 bytes
      *
      * Mint requires:
-     * - caller has set encryptionPubKey
+     * - caller has registered the key for the chosen mode (encryptionPubKey for classic,
+     *   pqcPubKey for PQC)
      * - caller has accepted CURRENT TOS (tosAccepted[msg.sender][tosVersionCurrent] == true)
      * - msg.value covers: flatMintFeeWei + perByteFeeWei * plaintextBytes
      *   where plaintextBytes = metaCipher.length - NONCE_BYTES - AEAD_TAG_BYTES
@@ -560,12 +601,8 @@ event OfferFinalized(uint256 indexed tokenId, address indexed buyer, address ind
             emit ViewWrapUpdated(tokenId, true);
         }
 
-        // Refund any excess
-        uint256 refund = msg.value - requiredFee;
-        if (refund != 0) {
-            (bool ok, ) = payable(msg.sender).call{ value: refund }("");
-            if (!(ok)) revert REFUND_FAILED();
-        }
+        // Refund any excess (credited to pendingPayments if it cannot be sent)
+        _pay(msg.sender, msg.value - requiredFee);
     }
 
     // ---------- Token data views ----------
@@ -622,6 +659,8 @@ event OfferFinalized(uint256 indexed tokenId, address indexed buyer, address ind
         if (!(ownerOf(tokenId) == msg.sender)) revert NOT_OWNER();
         _validateTitle(newTitle);
         _titles[tokenId] = newTitle;
+        // the public title is part of what a buyer verifies: outstanding deliveries go stale
+        saleNonce[tokenId] += 1;
         emit TitleUpdated(tokenId, newTitle);
     }
 
@@ -637,9 +676,9 @@ event OfferFinalized(uint256 indexed tokenId, address indexed buyer, address ind
     }
 
 
-function getDelivery(uint256 tokenId, address buyer) external view returns (address seller, uint64 deliveredAt, bytes memory ownerEncDEK, bytes memory viewWrap) {
+function getDelivery(uint256 tokenId, address buyer) external view returns (address seller, uint64 deliveredAt, uint32 nonce, bytes32 deliveryHash, bytes memory ownerEncDEK, bytes memory viewWrap) {
     Delivery storage d = _deliveries[tokenId][buyer];
-    return (d.seller, d.deliveredAt, d.ownerEncDEK, d.viewWrap);
+    return (d.seller, d.deliveredAt, d.nonce, d.deliveryHash, d.ownerEncDEK, d.viewWrap);
 }
 
 
@@ -727,6 +766,8 @@ function setViewWrap(uint256 tokenId, bytes calldata viewWrap) external {
     // ---------- Offers (buyer) ----------
     function createOffer(uint256 tokenId, uint64 expiry) external payable nonReentrant {
         if (!(_exists(tokenId))) revert NOT_MINTED();
+        // the buyer is bound by the current Terms for this purchase, as the seller is for delivery
+        if (!tosAccepted[msg.sender][tosVersionCurrent]) revert TOS_NOT_ACCEPTED();
 
         Listing storage l = listings[tokenId];
         if (!(l.open)) revert NOT_LISTED();
@@ -765,67 +806,64 @@ function setViewWrap(uint256 tokenId, bytes calldata viewWrap) external {
 
         _indexOffer(tokenId, msg.sender);
 
-        emit OfferCreated(tokenId, msg.sender, msg.value, expiry, keyRef);
+        emit OfferCreated(tokenId, msg.sender, msg.value, expiry, keyRef, uint32(tosVersionCurrent));
     }
 
+    /**
+     * Withdraw the caller's offer and get the escrow back.
+     *
+     * By design this is possible until finalizeOffer, including after a delivery: the contract cannot
+     * tell a faulty delivery from a correct one, so the buyer keeps the right to reject it. A buyer who
+     * withdraws after a correct delivery has the decryption key without having paid; that is a matter
+     * for the Terms both parties accepted, not something the contract can enforce. If the delivery could
+     * still have been finalized, the withdrawal is recorded with OfferWithdrawnAfterDelivery (seller,
+     * amount, deliveryHash) as evidence.
+     */
     function cancelOffer(uint256 tokenId) external nonReentrant {
-        Offer storage o = _offers[tokenId][msg.sender];
-        uint256 amount = o.amountWei;
-        if (!(o.expiry != 0)) revert NO_OFFER();
-
-        _deindexOffer(tokenId, msg.sender);
-
-        delete _offers[tokenId][msg.sender];
-
-        // If seller already delivered, clear delivery to avoid orphaned data
-        Delivery storage d = _deliveries[tokenId][msg.sender];
-        if (d.deliveredAt != 0) {
-            delete _deliveries[tokenId][msg.sender];
-        }
-
-        (bool ok, ) = payable(msg.sender).call{ value: amount }("");
-        if (!(ok)) revert REFUND_FAILED();
-
-        emit OfferCancelled(tokenId, msg.sender);
+        _withdrawOffer(tokenId, msg.sender);
     }
 
+    /// Return the escrow of an expired offer to its buyer (callable by anyone).
     function refundExpiredOffer(uint256 tokenId, address buyer) external nonReentrant {
+        Offer storage o = _offers[tokenId][buyer];
+        if (!(o.expiry != 0)) revert NO_OFFER();
+        if (!(block.timestamp > uint256(o.expiry))) revert NOT_EXPIRED();
+        _withdrawOffer(tokenId, buyer);
+    }
+
+    function _withdrawOffer(uint256 tokenId, address buyer) private {
         Offer storage o = _offers[tokenId][buyer];
         uint256 amount = o.amountWei;
         if (!(o.expiry != 0)) revert NO_OFFER();
-        if (!(block.timestamp > uint256(o.expiry))) revert NOT_EXPIRED();
 
         _deindexOffer(tokenId, buyer);
 
         delete _offers[tokenId][buyer];
 
-        // If seller already delivered, clear delivery to avoid orphaned data
+        // A delivery made to this offer is cleared. If the buyer could still have finalized it (the
+        // seller still owns the token and nothing has changed since the delivery), record that the
+        // buyer withdrew after receiving it. A delivery made stale by a transfer, a title change, an
+        // erase or a burn is not recorded against the buyer.
         Delivery storage d = _deliveries[tokenId][buyer];
         if (d.deliveredAt != 0) {
+            if (_owners[tokenId] == d.seller && d.nonce == saleNonce[tokenId]) {
+                emit OfferWithdrawnAfterDelivery(tokenId, buyer, d.seller, amount, d.deliveryHash);
+            }
             delete _deliveries[tokenId][buyer];
         }
 
-        (bool ok, ) = payable(buyer).call{ value: amount }("");
-        if (!(ok)) revert REFUND_FAILED();
-
         emit OfferCancelled(tokenId, buyer);
+
+        _pay(buyer, amount);
     }
 
-    // ---------- Offers (seller accept) ----------
-    /**
-     * Seller accepts offer by:
-     * - re-wrapping DEK to buyerKeyRef snapshot stored in offer
-     * - optionally updating viewWrap
-     * - transfer NFT to buyer
-     * - pay the seller from escrow
-     */
-    
 // ---------- Offers (seller delivers) ----------
 /**
  * Seller delivers the re-wrapped DEK envelope to the buyer ON-CHAIN.
  *
  * This does NOT transfer the NFT and does NOT release escrowed payment.
  * The buyer must verify decryption off-chain and call finalizeOffer() to complete sale.
+ * A new delivery to the same buyer replaces the previous one; its deliveryHash commits to the new bytes.
  *
  * NOTE: This contract cannot verify correctness of re-encryption on-chain. Buyer verifies using dekHash.
  */
@@ -836,6 +874,9 @@ function deliverOffer(
     bytes calldata newViewWrap
 ) external nonReentrant {
     if (!(ownerOf(tokenId) == msg.sender)) revert NOT_OWNER();
+    if (_erase[tokenId].active) revert ERASE_IN_PROGRESS();
+    // the seller is bound by the current Terms for this delivery, as the buyer is for its offer
+    if (!tosAccepted[msg.sender][tosVersionCurrent]) revert TOS_NOT_ACCEPTED();
 
     Offer storage o = _offers[tokenId][buyer];
     uint256 amount = o.amountWei;
@@ -865,13 +906,37 @@ function deliverOffer(
         _closeListing(tokenId);
     }
 
+    uint32 nonce = saleNonce[tokenId];
+    bytes32 h = _deliveryHash(tokenId, buyer, msg.sender, nonce, keccak256(newOwnerEncDEK), keccak256(newViewWrap));
+
     Delivery storage d = _deliveries[tokenId][buyer];
     d.seller = msg.sender;
     d.deliveredAt = uint64(block.timestamp);
+    d.nonce = nonce;
+    d.deliveryHash = h;
     d.ownerEncDEK = newOwnerEncDEK;
     d.viewWrap = newViewWrap;
 
-    emit OfferDelivered(tokenId, buyer, msg.sender, amount);
+    emit OfferDelivered(tokenId, buyer, msg.sender, amount, h, uint32(tosVersionCurrent));
+}
+
+/**
+ * Commitment to one delivery: who delivered what to whom, for which token, at which sale nonce.
+ * Clients recompute it from the delivery bytes they verified:
+ *   keccak256(abi.encode(keccak256("CIPNFT.delivery.v1"), chainId, contract, tokenId, buyer,
+ *                        seller, nonce, keccak256(ownerEncDEK), keccak256(viewWrap)))
+ */
+function _deliveryHash(
+    uint256 tokenId,
+    address buyer,
+    address seller,
+    uint32 nonce,
+    bytes32 envelopeHash,
+    bytes32 viewWrapHash
+) private view returns (bytes32) {
+    return keccak256(abi.encode(
+        DELIVERY_TAG, block.chainid, address(this), tokenId, buyer, seller, nonce, envelopeHash, viewWrapHash
+    ));
 }
 
 function revokeDelivery(uint256 tokenId, address buyer) external nonReentrant {
@@ -888,12 +953,15 @@ function revokeDelivery(uint256 tokenId, address buyer) external nonReentrant {
  * Buyer finalizes a delivered offer:
  * - verifies offer is active (not expired)
  * - verifies a delivery exists and the seller is still the current owner
+ * - verifies the delivery is the one the buyer checked (expectedDeliveryHash) and that neither
+ *   the ownership nor the token data changed since it was made (saleNonce)
  * - transfers the NFT
  * - releases escrowed payment to the seller
  *
- * Buyer should verify off-chain that the delivered ownerEncDEK decrypts to the correct DEK (via dekHash).
+ * Buyer should verify off-chain that the delivered ownerEncDEK decrypts to the correct DEK (via dekHash),
+ * then pass the deliveryHash of exactly those bytes (see _deliveryHash).
  */
-function finalizeOffer(uint256 tokenId) external nonReentrant {
+function finalizeOffer(uint256 tokenId, bytes32 expectedDeliveryHash) external nonReentrant {
     address buyer = msg.sender;
 
     Offer storage o = _offers[tokenId][buyer];
@@ -906,8 +974,13 @@ function finalizeOffer(uint256 tokenId) external nonReentrant {
     address seller = d.seller;
     if (!(seller != address(0))) revert BAD_DELIVERY();
 
-    // seller must still own the token
+    // seller must still own the token, and the delivery must be from the current ownership
+    // period (a delivery made before the token changed hands is stale even if the same
+    // seller owns it again)
     if (!(ownerOf(tokenId) == seller)) revert SELLER_NOT_OWNER();
+    if (d.nonce != saleNonce[tokenId]) revert STALE_DELIVERY();
+    // the stored delivery must be exactly the one the buyer verified
+    if (d.deliveryHash != expectedDeliveryHash) revert DELIVERY_MISMATCH();
 
     bytes memory newOwnerEncDEK = d.ownerEncDEK;
     bytes memory newViewWrap = d.viewWrap;
@@ -938,15 +1011,49 @@ function finalizeOffer(uint256 tokenId) external nonReentrant {
     // Transfer
     _transfer(seller, buyer, tokenId);
 
-    // Pay seller from escrow
-    (bool ok, ) = payable(seller).call{ value: amount }("");
-    if (!(ok)) revert PAY_FAILED();
+    emit OfferFinalized(tokenId, buyer, seller, amount, expectedDeliveryHash);
 
-    emit OfferFinalized(tokenId, buyer, seller, amount);
+    // Pay seller from escrow (credited to pendingPayments if it cannot be sent)
+    _pay(seller, amount);
 }
 
 
 
+
+    // ---------- Payouts ----------
+    /**
+     * Withdraw everything credited to the caller in pendingPayments.
+     * `to` can be any address, so a contract that cannot receive native coin can send its
+     * refund or sale proceeds elsewhere.
+     */
+    function withdrawPayments(address payable to) external nonReentrant {
+        if (to == address(0)) revert ZERO_ADDR();
+        uint256 amount = pendingPayments[msg.sender];
+        if (amount == 0) revert NOTHING_TO_WITHDRAW();
+        pendingPayments[msg.sender] = 0;
+        (bool ok, ) = to.call{ value: amount }("");
+        if (!ok) revert WITHDRAW_FAILED();
+        emit PaymentWithdrawn(msg.sender, to, amount);
+    }
+
+    /// Send `amount` to `to`. If the transfer fails, credit it to pendingPayments[to] instead,
+    /// so no refund or payout can be blocked by the recipient.
+    ///
+    /// The recipient gets at most PAYOUT_GAS and its return data is not copied: a recipient that
+    /// burns gas or returns a huge blob cannot make the caller's transaction run out of gas (for
+    /// example a seller contract making its own sale impossible to finalize). A recipient whose
+    /// receive function needs more gas is credited and withdraws with withdrawPayments.
+    function _pay(address to, uint256 amount) internal {
+        if (amount == 0) return;
+        bool ok;
+        assembly {
+            ok := call(PAYOUT_GAS, to, amount, 0, 0, 0, 0)
+        }
+        if (!ok) {
+            pendingPayments[to] += amount;
+            emit PaymentDeferred(to, amount);
+        }
+    }
 
     // ---------- Erase encrypted data from current state (scrub storage) ----------
     /**
@@ -982,6 +1089,8 @@ function finalizeOffer(uint256 tokenId) external nonReentrant {
             e.active = true;
             e.field = 0;
             e.nextWord = 0;
+            // erasing changes what a buyer verified: outstanding deliveries go stale
+            saleNonce[tokenId] += 1;
             emit TokenDataEraseStarted(tokenId);
         }
 
@@ -1260,6 +1369,9 @@ function finalizeOffer(uint256 tokenId) external nonReentrant {
         _addTokenToOwnerEnumeration(to, tokenId);
         _owners[tokenId] = to;
 
+        // invalidate every delivery made before this transfer
+        saleNonce[tokenId] += 1;
+
         emit Transfer(from, to, tokenId);
     }
 
@@ -1309,6 +1421,6 @@ function finalizeOffer(uint256 tokenId) external nonReentrant {
         if (!(words > 0)) revert BAD_TITLE();
     }
 
-    // Accept native L1 (fees, escrow). Explicit receive to be safe with direct transfers.
-    receive() external payable {}
+    // No receive()/fallback: fees and escrow arrive only through mint() and createOffer(), and a
+    // plain transfer would be locked here with no way to recover it, so plain transfers revert.
 }

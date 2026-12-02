@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>CIPNFT contract administration</title>
+  <link rel="icon" href="../../favicon.ico" sizes="any">
+  <link rel="stylesheet" href="../../style.css">
+  <style>
+    body { background: var(--paper); }
+    main { padding-block: 40px 80px; }
+    .admin-head { margin-bottom: 28px; }
+    .admin-head h1 { font-family: var(--font-sans); font-size: 30px; font-weight: 600; letter-spacing: -0.02em; }
+    .admin-head p { max-width: 760px; color: var(--ink-2); margin-top: 10px; }
+    .panel + .panel { margin-top: 24px; }
+    .panel h2 { font-family: var(--font-sans); font-size: 21px; font-weight: 600; margin-bottom: 6px; }
+    .panel > p { color: var(--ink-2); max-width: 760px; }
+    .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 20px; }
+    @media (max-width: 720px) { .grid-2 { grid-template-columns: minmax(0, 1fr); } }
+    .log { list-style: none; padding: 0; margin: 16px 0 0; display: grid; gap: 6px; font-size: 14px; }
+    .log li { padding: 8px 12px; border-radius: 6px; background: var(--sheet-2); border: 1px solid var(--rule); overflow-wrap: anywhere; }
+    .log li[data-tone="ok"] { background: var(--ok-tint, #E2F1E8); border-color: #BFDCCB; }
+    .log li[data-tone="bad"] { background: var(--bad-tint); border-color: #EFC3BC; }
+    .log li[data-tone="warn"] { background: var(--warn-tint); border-color: #EFD3A6; }
+    table.offers { width: 100%; border-collapse: collapse; font-size: 14px; margin-top: 14px; }
+    table.offers th, table.offers td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--rule); }
+    pre.snippet { background: #0f1b22; color: #e6eef2; padding: 16px; border-radius: 8px; overflow: auto; font-size: 13px; line-height: 1.5; }
+    .row-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 18px; align-items: center; }
+    .status-line { font-size: 14px; color: var(--ink-2); }
+  </style>
+</head>
+<body>
+  <main id="main" class="container">
+    <header class="admin-head">
+      <h1>CIPNFT contract administration</h1>
+      <p>Deploys the CIPNFT v1.1 contract, sets its fees, and winds down an earlier contract. Every action is a transaction signed in your wallet; no key leaves it. Use the wallet that should become the contract's admin.</p>
+    </header>
+
+    <section class="panel" aria-labelledby="wallet-title">
+      <h2 id="wallet-title">Wallet</h2>
+      <p class="status-line" id="wallet-status">Not connected.</p>
+      <div class="row-actions">
+        <button class="btn btn-primary" type="button" id="connect">Connect wallet</button>
+      </div>
+    </section>
+
+    <section class="panel" aria-labelledby="deploy-title">
+      <h2 id="deploy-title">Deploy CIPNFT v1.1</h2>
+      <p>The bytecode below was compiled from <span class="mono">cipnft.sol</span> in this repository with the settings shown. <span class="mono">build.py</span> in this folder reproduces it.</p>
+      <dl class="facts" id="artifact-facts"></dl>
+
+      <div class="grid-2" style="margin-top:20px">
+        <div class="field"><label class="label" for="name">Collection name</label><input class="input" id="name" value="Cipher NFT"></div>
+        <div class="field"><label class="label" for="symbol">Symbol</label><input class="input" id="symbol" value="CIPNFT"></div>
+      </div>
+
+      <div class="field" style="margin-top:20px">
+        <label class="label" for="terms">Initial Terms (version 1 of the new contract)</label>
+        <textarea class="textarea mono" id="terms" spellcheck="false" placeholder="Load the Terms from the current contract or from a file."></textarea>
+        <span class="hint" id="terms-info">Empty.</span>
+      </div>
+      <div class="row-actions">
+        <label class="label" for="terms-source" style="margin:0">Load from contract</label>
+        <input class="input mono" id="terms-source" style="max-width:420px" aria-label="Contract to load the Terms from">
+        <button class="btn btn-secondary btn-sm" type="button" id="load-terms">Load current Terms</button>
+        <button class="btn btn-secondary btn-sm" type="button" id="load-terms-file">Load from file</button>
+        <input type="file" id="terms-file" accept=".txt,text/plain" class="visually-hidden" tabindex="-1" aria-label="Terms text file">
+      </div>
+
+      <div class="grid-2" style="margin-top:20px">
+        <div class="field"><label class="label" for="flat-fee">Flat sealing fee (L1)</label><input class="input mono" id="flat-fee" value="0" inputmode="decimal"></div>
+        <div class="field"><label class="label" for="byte-fee">Fee per content byte (L1)</label><input class="input mono" id="byte-fee" value="0" inputmode="decimal"></div>
+        <div class="field"><label class="label" for="max-days">Longest offer (days)</label><input class="input mono" id="max-days" value="7" inputmode="numeric"></div>
+        <div class="field"><label class="label" for="min-offer">Smallest offer (L1)</label><input class="input mono" id="min-offer" value="1" inputmode="decimal"></div>
+      </div>
+      <div class="row-actions">
+        <button class="btn btn-secondary btn-sm" type="button" id="copy-params">Copy fees and offer rules from the contract above</button>
+      </div>
+
+      <label class="check" style="margin-top:20px" for="reviewed">
+        <input type="checkbox" id="reviewed">
+        <span class="check-text"><span class="label">I have read the Terms text and the parameters above.</span><span class="hint">The Terms become version 1 of the new contract and cannot be edited; later versions are added with a new transaction.</span></span>
+      </label>
+      <div class="row-actions">
+        <button class="btn btn-primary" type="button" id="deploy" disabled>Deploy contract</button>
+      </div>
+      <ol class="log" id="deploy-log" aria-live="polite"></ol>
+      <div id="deploy-result" hidden>
+        <h3 style="font-family:var(--font-sans);font-size:17px;font-weight:600;margin:22px 0 8px">Site configuration</h3>
+        <p class="hint">Download the deployment record and run <span class="mono">deploy/contract/apply_config.py</span> with it, or replace the contract lines in <span class="mono">config.js</span> with these. Then publish the site. The earlier contract stays available in the network panel.</p>
+        <pre class="snippet" id="config-snippet"></pre>
+        <div class="row-actions">
+          <button class="btn btn-secondary btn-sm" type="button" id="copy-snippet">Copy</button>
+          <button class="btn btn-secondary btn-sm" type="button" id="download-record">Download deployment record</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel" aria-labelledby="wind-title">
+      <h2 id="wind-title">Wind down an earlier contract</h2>
+      <p>Lists every open offer on a contract. Expired offers can be refunded to their buyers by anyone; the admin can also withdraw the collected fees. Capsules stay where they are and remain readable.</p>
+      <div class="row-actions">
+        <input class="input mono" id="wind-address" style="max-width:420px" aria-label="Contract address">
+        <button class="btn btn-secondary" type="button" id="scan">Scan contract</button>
+      </div>
+      <dl class="facts" id="wind-facts" style="margin-top:16px"></dl>
+      <div id="wind-offers"></div>
+      <div class="row-actions" id="wind-actions" hidden>
+        <button class="btn btn-primary" type="button" id="refund">Refund expired offers</button>
+        <input class="input mono" id="fees-to" style="max-width:420px" aria-label="Send fees to">
+        <button class="btn btn-secondary" type="button" id="withdraw">Withdraw fees</button>
+      </div>
+      <ol class="log" id="wind-log" aria-live="polite"></ol>
+    </section>
+
+    <section class="panel" aria-labelledby="terms-title">
+      <h2 id="terms-title">Publish a new Terms version</h2>
+      <p>Adds a Terms version to a contract you administer. Sealing, offers and deliveries then require acceptance of the new version.</p>
+      <div class="row-actions">
+        <input class="input mono" id="tos-address" style="max-width:420px" aria-label="Contract address">
+      </div>
+      <div class="field" style="margin-top:14px">
+        <label class="label" for="tos-text">New Terms text</label>
+        <textarea class="textarea mono" id="tos-text" spellcheck="false"></textarea>
+        <span class="hint" id="tos-info">Empty.</span>
+      </div>
+      <div class="row-actions">
+        <button class="btn btn-primary" type="button" id="publish-tos">Publish Terms version</button>
+      </div>
+      <ol class="log" id="tos-log" aria-live="polite"></ol>
+    </section>
+  </main>
+
+  <script src="../../vendor/ethers.umd.min.js"></script>
+  <script src="../../config.js"></script>
+  <script src="./admin.js"></script>
+</body>
+</html>

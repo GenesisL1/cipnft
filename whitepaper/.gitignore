@@ -1,0 +1,9 @@
+# LaTeX build files; the published PDF lives at the repository root
+*.aux
+*.log
+*.out
+*.fls
+*.fdb_latexmk
+*.synctex.gz
+/CIPNFT_on_GenesisL1_Whitepaper.pdf
+/cipnft-pqc-paper.pdf
