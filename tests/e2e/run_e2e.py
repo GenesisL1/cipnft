@@ -15,6 +15,7 @@ See tests/e2e/README.md for options (system Chrome, prebuilt artifacts, accessib
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 import traceback
@@ -499,6 +500,21 @@ def scenario_admin(b, env):
             p.get_by_role("button", name="Download deployment record").click()
         rec = json.load(open(dl.value.path()))
         check(rec["address"] == addr and rec["terms"]["keccak256"] == "0x" + keccak(terms.encode()).hex(), "deployment record downloaded")
+
+        # The record switches a config.js written like the site's (deploy/contract/apply_config.py).
+        repo = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
+        site_cfg = open(os.path.join(repo, "config.js"), encoding="utf-8").read()
+        site_cfg = re.sub(r'CONTRACT_ADDRESS: "0x[0-9a-fA-F]{40}"', f'CONTRACT_ADDRESS: "{env.info["v10"]}"', site_cfg)
+        site_cfg = re.sub(r"EXPECTED_CHAIN_ID: \d+", f"EXPECTED_CHAIN_ID: {env.info['chainId']}", site_cfg)
+        cfg_path = os.path.join(SHOTS, "config_applied.js")
+        with open(cfg_path, "w", encoding="utf-8") as fh:
+            fh.write(site_cfg)
+        out = subprocess.run([sys.executable, os.path.join(repo, "deploy", "contract", "apply_config.py"), dl.value.path(),
+                              "--config", cfg_path], capture_output=True, text=True)
+        applied = open(cfg_path, encoding="utf-8").read().lower()
+        check(out.returncode == 0 and f'contract_address: "{addr.lower()}"' in applied and 'contract_label: "v1.1"' in applied
+              and f'{{ address: "{env.info["v10"].lower()}", label: "v1.0 (first deployment)" }}' in applied
+              and f"deployment_block: {rec['block']}" in applied, f"apply_config.py points config.js at the new contract ({out.stderr.strip()[:120]})")
 
         p.get_by_role("button", name="Scan contract").click()
         p.locator("#wind-offers table").wait_for()
