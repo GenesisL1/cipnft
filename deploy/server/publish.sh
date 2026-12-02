@@ -4,9 +4,11 @@
 #   deploy/server/publish.sh user@host:/var/www/cipnft [--config FILE] [--with-admin] [--dry-run]
 #
 # Assembles the site with build_site.py into a temporary folder, then copies it with rsync.
-# Files that no longer belong to the site are removed on the server; new files appear only
-# after all of them have arrived (rsync --delay-updates). The certificate folder .well-known/ on the
-# server is left alone. Needs python3, rsync and ssh access.
+# New and changed files appear only after all of them have arrived (--delay-updates), and files
+# that no longer belong to the site are removed after that (--delete-delay). Hidden files and
+# folders at the top of the destination, such as .well-known/ and .htaccess, are left alone.
+# Run with --dry-run first: it lists every change, deletions as "*deleting", and changes nothing.
+# Needs python3, rsync and ssh access.
 set -euo pipefail
 
 here="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
@@ -34,7 +36,7 @@ cleanup() { [ -n "${work:-}" ] && [ -d "$work" ] && rm -rf -- "$work"; }
 trap cleanup EXIT
 
 python3 "$here/build_site.py" "$work/site" ${build_args[@]+"${build_args[@]}"}
-rsync -rlptz --checksum --delete --delay-updates --exclude=/.well-known/ --chmod=D755,F644 --itemize-changes ${rsync_args[@]+"${rsync_args[@]}"} "$work/site/" "$dest/"
+rsync -rlptz --checksum --delete-delay --delay-updates --exclude='/.*' --chmod=D755,F644 --itemize-changes ${rsync_args[@]+"${rsync_args[@]}"} "$work/site/" "$dest/"
 if [ "$dry" -eq 1 ]; then
   echo "Dry run: nothing was changed on $dest"
 else
