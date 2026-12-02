@@ -2,7 +2,13 @@
 
 window.CIPNFT_CONFIG = {
   // The CryptonftEncryptedListingNFT contract. The site works with v1.0 and v1.1 deployments.
-  CONTRACT_ADDRESS: "0x05e4F1929947bE93a853F2de155fc1d6137f8446",
+  CONTRACT_ADDRESS: "0x2A74FE4B0621cBc9914F090d2Ca6F39bc90358Ac",
+  CONTRACT_LABEL: "v1.1",
+
+  // Earlier contracts: reachable from the network panel and with ?contract=0x...
+  PREVIOUS_CONTRACTS: [
+    { address: "0x05e4F1929947bE93a853F2de155fc1d6137f8446", label: "v1.0 (first deployment)" }
+  ],
 
   // Network
   CHAIN_NAME: "GenesisL1",
@@ -17,5 +23,5 @@ window.CIPNFT_CONFIG = {
   EXPLORER_URL: "https://gl1x.com",
 
   // Kept for older configurations; the site reads listings and offers from contract state.
-  DEPLOYMENT_BLOCK: 0
+  DEPLOYMENT_BLOCK: 14140508
 };
