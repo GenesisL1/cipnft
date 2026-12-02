@@ -7,6 +7,7 @@ CIPNFT seals research and intellectual property in the browser, stores the encry
 - [Protocol whitepaper](./CIPNFT_on_GenesisL1_Whitepaper.pdf) (v1.1, December 2026)
 - [Post-quantum paper](./cipnft-pqc-paper.pdf) (v1.1, December 2026)
 - [Disclaimer](./disclaimer.html)
+- [Security review](./SECURITY-REVIEW.md): the Sherlock findings and how contract v1.1 addresses each
 
 ## Run locally
 
@@ -48,6 +49,7 @@ Open <http://localhost:8000/>. Wallet operations require HTTPS in production; lo
 | `style.css`, `platform.css`, `studio.css`, `readability.css`, `contrast.css` | Shared responsive styles |
 | `assets/`, `og/`, `vendor/` | Self-hosted fonts, artwork, social image and libraries |
 | `cipnft.sol` | Solidity source of contract v1.1 |
+| `SECURITY-REVIEW.md` | The Sherlock findings, with the change, commits and tests for each |
 | `deploy/` | Contract deployment and server publishing |
 | `whitepaper/` | LaTeX sources of both papers, and their first editions |
 | `tests/` | Contract tests and browser tests |

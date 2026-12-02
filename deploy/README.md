@@ -11,7 +11,7 @@ Publishing the website never deploys or changes a contract. A new contract chang
 
 ## Release order for v1.1
 
-1. **Merge the pull request** with *Create a merge commit*. Squash and rebase merges would replace the reviewed commits.
+1. **Merge the pull request** with *Create a merge commit*. Squash and rebase merges would replace the reviewed commits that [SECURITY-REVIEW.md](../SECURITY-REVIEW.md) cites.
    - The GitHub Pages copy shows the new interface, still on v1.0. The new interface supports v1.0.
    - cipnft.com does not change.
 2. **Deploy v1.1** from the administration page, served from an up-to-date checkout of `main` ([Deploy](#deploy)).

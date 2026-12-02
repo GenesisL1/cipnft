@@ -44,6 +44,11 @@
 - `deploy/README.md` gives the release order: merge, deploy, publish the
   source, switch `config.js`, publish the website, wind down v1.0.
 
+### Security review
+
+- `SECURITY-REVIEW.md` maps each CIPNFT finding of Sherlock's review to the
+  change in contract v1.1.0, its commits and its tests.
+
 ### Papers
 
 - Whitepaper v1.1 (December 2026): links to the website, source code and
@@ -66,7 +71,8 @@
 
 Contract and dApp changes following Sherlock's security review of CIPNFT
 (16–26 November 2026). Issue numbers refer to that review. The whitepaper
-was revised to v1.1 to match.
+was revised to v1.1 to match. [SECURITY-REVIEW.md](./SECURITY-REVIEW.md)
+lists the commits and tests for each finding.
 
 ### Contract fixes
 
