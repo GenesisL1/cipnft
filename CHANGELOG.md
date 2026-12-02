@@ -39,8 +39,9 @@
 - `deploy/server/`: `build_site.py` and `publish.sh` assemble and copy the
   site's files. New files appear only after all have arrived, files the site
   no longer uses are removed last, and hidden files on the server (such as
-  `.well-known/`) are left alone. An nginx configuration with HTTPS, caching
-  and security headers is included for a new server.
+  `.well-known/`) and paths given with `--keep` are left alone. An nginx
+  configuration with HTTPS, caching and security headers, which never serves
+  hidden files, is included for a new server.
 - `deploy/README.md` gives the release order: merge, deploy, publish the
   source, switch `config.js`, publish the website, wind down v1.0.
 

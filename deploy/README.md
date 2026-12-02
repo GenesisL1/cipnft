@@ -172,23 +172,26 @@ Files in [`server/`](./server):
 | File | Purpose |
 | --- | --- |
 | `build_site.py` | Assembles only the website's files into a folder, checks that every local link and asset exists, and writes `SHA256SUMS` |
-| `publish.sh` | Builds into a temporary folder and copies the result to the server with rsync. New files appear only after all of them have arrived. Files that no longer belong to the site are removed after that. Hidden files and folders at the top of the server's folder, such as `.well-known/` and `.htaccess`, are left alone |
-| `nginx-cipnft.conf` | HTTPS site for a new server: HTTP and `www` redirect to `https://cipnft.com`, pages and scripts revalidate on every visit, fonts and papers are cached for a week, unknown paths are 404 |
+| `publish.sh` | Builds into a temporary folder and copies the result to the server with rsync. New files appear only after all of them have arrived. Files that no longer belong to the site are removed after that. Hidden files and folders at the top of the server's folder, such as `.well-known/` and `.htaccess`, are left alone, and so is every path given with `--keep` |
+| `nginx-cipnft.conf` | HTTPS site for a new server: HTTP and `www` redirect to `https://cipnft.com`, pages and scripts revalidate on every visit, fonts and papers are cached for a week, hidden files and unknown paths are 404 |
 | `cipnft-headers.conf` | Security headers for every response: HSTS, `nosniff`, referrer policy, permissions policy, no framing |
 
 `publish.sh` needs `python3` and `rsync` on your computer, `rsync` on the server, and SSH access with write permission to the site's folder. In the commands below, `you@server` is your SSH login and `/var/www/cipnft` is the folder that serves cipnft.com. Replace both with your own.
 
-**Before the first publish**, check three things:
+**Before the first publish**, check four things:
 
 ```sh
 # 1. Which folder serves cipnft.com (nginx; for Apache, look for DocumentRoot)
-ssh you@server "sudo nginx -T 2>/dev/null | grep -E '^\s*(server_name|root)\s'"
+ssh -t you@server "sudo nginx -T 2>/dev/null | grep -E '^\s*(server_name|root)\s'"
 
 # 2. rsync is installed on the server
 ssh you@server 'rsync --version | head -1'
 
 # 3. Browsers revalidate pages, scripts and styles
 curl -sI https://cipnft.com/style.css | grep -i -E '^(cache-control|expires):'
+
+# 4. Hidden files are not served: this must not print "ref: refs/heads/..."
+curl -s https://cipnft.com/.git/HEAD | head -c 200; echo
 ```
 
 Check 3 matters because file names carry no version, so a browser that keeps an old copy would mix old styles or scripts with the new pages. `Cache-Control: no-cache`, or `max-age` of a few minutes at most, is fine. A longer `max-age`, an `Expires` date in the future, or no `Cache-Control` header at all needs a change before you publish. In nginx:
@@ -198,6 +201,14 @@ Check 3 matters because file names carry no version, so a browser that keeps an 
 3. Run `sudo nginx -t && sudo systemctl reload nginx`, then repeat check 3.
 
 Other web servers have an equivalent setting.
+
+If check 4 prints `ref: refs/heads/…`, the server is serving the `.git` folder inside the site's folder, and with it the folder's history. Add this line to the cipnft.com `server` block (nginx), before its other `location` blocks that use patterns:
+
+```nginx
+location ~ /\.(?!well-known(?:/|$)) { return 404; }
+```
+
+Then reload nginx and repeat check 4.
 
 **Publish**:
 
@@ -222,7 +233,12 @@ README.md  app.js  cipnft.sol  console.js  effects.js  index.js  marketplace.js
 mint.js  mint_console.js  terms.js  verify.js  web/config.js  web/
 ```
 
-All other addresses keep working, including `mint.html`, `verify.html` and both paper PDFs. If the dry run lists anything else to delete that you want to keep, move it out of the folder first.
+All other addresses keep working, including `mint.html`, `verify.html` and both paper PDFs. The dry run may list other files to delete:
+
+- A file that must stay on the site, such as `robots.txt` or a site verification file: add `--keep robots.txt` (one `--keep` per file or folder) to both the dry run and the publish.
+- Anything else is left over from earlier uploads and can go.
+
+If the site's folder is a git clone that you updated with `git pull`, publish with `publish.sh` from now on. It leaves the `.git` folder alone, but a later `git pull` there would find the files changed.
 
 **To undo** a publish, restore the backup:
 
@@ -232,7 +248,7 @@ ssh you@server 'cd /var/www/cipnft && tar -xzf ~/cipnft-site-backup-YYYYMMDD.tar
 
 This puts back every file the backup holds. Files that are new in this release stay but are no longer linked.
 
-`--config FILE` publishes `FILE` as `config.js` without changing the repository, and `--with-admin` adds the administration page.
+`--config FILE` publishes `FILE` as `config.js` without changing the repository. `--with-admin` adds the administration page. `--keep PATH` leaves a file or folder on the server that is not part of the site.
 
 ### A new server
 
