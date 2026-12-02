@@ -20,9 +20,13 @@ Open <http://localhost:8000/>. Wallet operations require HTTPS in production; lo
 
 ## Publish and deploy
 
-- **Website on GitHub Pages**: publish **main / (root)** in **Settings → Pages → Deploy from a branch**. The included `.nojekyll` lets assets be served without Jekyll processing, and relative links also work at `/cipnft/`. See [DEPLOY.md](./DEPLOY.md).
-- **Website on your own server**: [`deploy/server/`](./deploy/server) builds the site's files, publishes them with rsync and serves them with nginx.
-- **Contract**: [`deploy/contract/`](./deploy/contract) has the v1.1 release artifact, a browser page that deploys it from your wallet and winds down the earlier contract, and a script that publishes the source on the explorer.
+- **Website at cipnft.com**: served by its own web server. [`deploy/server/`](./deploy/server) assembles the site's files and publishes them there with rsync. It also includes an nginx configuration for a new server.
+- **GitHub Pages**: publishes **main / (root)** as a copy at <https://genesisl1.github.io/cipnft/>. The included `.nojekyll` lets assets be served without Jekyll processing, and relative links also work at `/cipnft/`. See [DEPLOY.md](./DEPLOY.md).
+- **Contract**: [`deploy/contract/`](./deploy/contract) has the following:
+  - the v1.1 release artifact;
+  - a browser page that deploys it from your wallet and winds down the earlier contract;
+  - `verify.py`, which publishes the source on the explorer;
+  - `apply_config.py`, which points `config.js` at the new contract.
 
 [deploy/README.md](./deploy/README.md) gives the release order and every step.
 
@@ -52,16 +56,16 @@ Open <http://localhost:8000/>. Wallet operations require HTTPS in production; lo
 
 `config.js` sets the network and the contract the website uses:
 
-| Setting | Value today |
+| Setting | Value |
 | --- | --- |
-| `CONTRACT_ADDRESS` | `0x05e4F1929947bE93a853F2de155fc1d6137f8446`, the v1.0 deployment |
+| `CONTRACT_ADDRESS` | the contract the website opens on: `0x05e4F1929947bE93a853F2de155fc1d6137f8446` (v1.0) until v1.1 is deployed |
 | `CONTRACT_LABEL` | optional name shown for it, such as `"v1.1"` |
 | `PREVIOUS_CONTRACTS` | optional earlier contracts: `[{ address, label }]` |
 | `CHAIN_NAME`, `EXPECTED_CHAIN_ID`, `NATIVE_SYMBOL` | GenesisL1, `29`, L1 |
 | `RPC_URL` | `https://rpc.genesisl1.org`, for public reads |
 | `EXPLORER_URL` | `https://gl1x.com`, for transaction and address links |
 
-The browser client detects the contract version and works with both v1.0 and v1.1. Publishing the website does **not** deploy, upgrade or migrate a contract. After v1.1 is deployed, `config.js` names it and lists v1.0 under `PREVIOUS_CONTRACTS`. The network panel then switches between the two, a notice shows while the earlier one is in use, and `?contract=0x…` opens the website on a listed contract. Each contract has its own capsules, offers, keys and Terms acceptance.
+The browser client detects the contract version and works with both v1.0 and v1.1. Publishing the website does **not** deploy, upgrade or migrate a contract. After v1.1 is deployed, `deploy/contract/apply_config.py` makes `config.js` name it and list v1.0 under `PREVIOUS_CONTRACTS`. The network panel then switches between the two, a notice shows while the earlier one is in use, and `?contract=0x…` opens the website on a listed contract. Each contract has its own capsules, offers, keys and Terms acceptance.
 
 ## Privacy and keys
 

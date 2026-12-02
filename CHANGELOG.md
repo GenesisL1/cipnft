@@ -33,9 +33,16 @@
   (refund expired offers, withdraw fees); publishes Terms versions.
 - The release artifact and its exact compiler input; `build.py` reproduces
   them, `verify.py` publishes the source on the GL1X explorer.
+- `apply_config.py` points `config.js` at a new deployment from the
+  administration page's deployment record, after checking the chain and the
+  contract it replaces.
 - `deploy/server/`: `build_site.py` and `publish.sh` assemble and copy the
-  site's files; an nginx configuration with HTTPS, caching and security
-  headers.
+  site's files. New files appear only after all have arrived, files the site
+  no longer uses are removed last, and hidden files on the server (such as
+  `.well-known/`) are left alone. An nginx configuration with HTTPS, caching
+  and security headers is included for a new server.
+- `deploy/README.md` gives the release order: merge, deploy, publish the
+  source, switch `config.js`, publish the website, wind down v1.0.
 
 ### Papers
 
@@ -46,6 +53,8 @@
   implementation (classic mode, the ML-KEM wrap, view keys, contract 1.1.0)
   and limits the signature-compromise claim to post-quantum keys generated
   independently of the wallet. Version 1.0 is kept in `whitepaper/`.
+- Whitepaper typesetting: headings and references are set ragged right, and
+  sentences that left wide gaps between words are reworded.
 
 ### Tests
 
